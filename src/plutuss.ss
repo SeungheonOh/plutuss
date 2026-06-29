@@ -58,6 +58,7 @@
           register-upred! lookup-upred upred?
           register-refined! lookup-refined refined-function?
           refined-function-term refined-function-body
+          refined-may-fail? refined-fails-when
           eval-predicate eval-predicate-call
           predicate-true-cond predicate-false-cond predicate-error-cond
           predicate-timeout-cond predicate-non-bool-cond predicate-violation-cond

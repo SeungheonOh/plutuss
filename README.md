@@ -282,11 +282,42 @@ Registered refined functions also expose their UPLC lambda with
   [(unquote (refined-function-term safeDiv)) x (con integer 1)])
 ```
 
+Partial functions can be specified explicitly. `#:may-fail` allows UPLC `error`
+paths while still checking every successful return:
+
+```scheme
+(define/refined divide-may-fail
+  ((x integer) (y integer))
+  #:returns (q integer)
+  #:may-fail
+  [(builtin divideInteger) x y])
+```
+
+`#:fails-when` is stronger: the function must fail when the UPLC predicate is
+true, and, unless `#:may-fail` is also present, the verifier still proves there
+are no error paths outside the listed failure conditions:
+
+```scheme
+(define-upred isZero
+  ((x integer))
+  [(builtin equalsInteger) x (con integer 0)])
+
+(define/refined divide-must-fail-on-zero
+  ((x integer) (y integer))
+  #:returns (q integer)
+  #:fails-when (isZero y)
+  [(builtin divideInteger) x y])
+```
+
 Run the self-checking refinement examples with:
 
 ```sh
 chez --script example-refinement.ss
 chez --script example-refinement.ss --verbose
+chez --script example-refinement-usecases.ss
+chez --script example-refinement-usecases.ss --verbose
+chez --script example-refinement-complex-predicates.ss
+chez --script example-refinement-complex-predicates.ss --verbose
 chez --script example-refinement-contract.ss
 chez --script example-refinement-contract.ss --verbose
 ```

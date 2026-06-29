@@ -11,6 +11,7 @@
    register-upred! lookup-upred upred?
    register-refined! lookup-refined refined-function?
    refined-function-term refined-function-body
+   refined-may-fail? refined-fails-when
    ;; predicate evaluation
    eval-predicate eval-predicate-call
    predicate-true-cond predicate-false-cond predicate-error-cond
@@ -64,6 +65,10 @@
           (else (error 'name->string "expected symbol/string" x))))
   (define (where-marker? x)
     (and (symbol? x) (string=? (symbol->string x) "where")))
+  (define (may-fail-marker? x)
+    (and (symbol? x) (string=? (symbol->string x) "may-fail")))
+  (define (fails-when-marker? x)
+    (and (symbol? x) (string=? (symbol->string x) "fails-when")))
   (define (fuel-arg maybe)
     (if (null? maybe) (current-refinement-fuel) (car maybe)))
 
@@ -111,7 +116,8 @@
 
   (define-syntax ruplc
     (lambda (stx)
-      (define (literal datum ctx) (datum->syntax ctx datum))
+      (define macro-id (car (syntax->list stx)))
+      (define (literal datum ctx) (datum->syntax macro-id datum))
       (define (head-name x)
         (and (identifier? x)
              (let ((d (syntax->datum x))) (and (symbol? d) d))))
@@ -282,21 +288,21 @@
     (map (lambda (s) (cons (symbol->string (rspec-name s)) (rspec-kind s))) specs))
 
   ;;; ---- records ----------------------------------------------------------
-  (define (make-upred name args body-named body-db fuel)
-    (vector 'upred name args body-named body-db fuel))
+  (define (make-upred name args body fuel)
+    (vector 'upred name args body fuel))
   (define (upred? x) (and (vector? x) (eq? (vector-ref x 0) 'upred)))
   (define (upred-name p)       (vector-ref p 1))
   (define (upred-args p)       (vector-ref p 2))
-  (define (upred-body-named p) (vector-ref p 3))
-  (define (upred-body p)       (vector-ref p 4))
-  (define (upred-fuel p)       (vector-ref p 5))
+  (define (upred-body p)       (vector-ref p 3))
+  (define (upred-fuel p)       (vector-ref p 4))
+  (define (upred-body-db p)
+    (term->debruijn/free (spec-names (upred-args p)) (upred-body p)))
 
   (define (register-upred! name arg-specs body . maybe-fuel)
     (let* ((nm (->symbol name 'register-upred!))
            (args (normalize-specs arg-specs))
            (fuel (fuel-arg maybe-fuel))
-           (body-db (term->debruijn/free (spec-names args) body))
-           (p (make-upred nm args body body-db fuel)))
+           (p (make-upred nm args body fuel)))
       (hashtable-set! upreds nm p)
       p))
 
@@ -305,27 +311,48 @@
       (unless p (error 'lookup-upred "unknown refinement predicate" name))
       p))
 
-  (define (make-refined name inputs ret body-named body-db fuel)
-    (vector 'refined name inputs ret body-named body-db fuel))
+  (define (make-refined name inputs ret body fuel may-fail? fails-when)
+    (vector 'refined name inputs ret body fuel may-fail? fails-when))
   (define (refined-function? x) (and (vector? x) (eq? (vector-ref x 0) 'refined)))
   (define (refined-name f)       (vector-ref f 1))
   (define (refined-inputs f)     (vector-ref f 2))
   (define (refined-return f)     (vector-ref f 3))
-  (define (refined-body-named f) (vector-ref f 4))
-  (define (refined-function-body f) (vector-ref f 5))
-  (define (refined-fuel f)       (vector-ref f 6))
+  (define (refined-function-body f) (vector-ref f 4))
+  (define (refined-fuel f)       (vector-ref f 5))
+  (define (refined-may-fail? f)  (vector-ref f 6))
+  (define (refined-fails-when f) (vector-ref f 7))
 
   (define (refined-function-term f)
     (let ((rf (if (refined-function? f) f (lookup-refined f))))
-      (wrap-named-lams (spec-names (refined-inputs rf)) (refined-body-named rf))))
+      (wrap-named-lams (spec-names (refined-inputs rf)) (refined-function-body rf))))
 
-  (define (register-refined! name input-specs return-spec body . maybe-fuel)
+  (define (parse-refined-options opts)
+    (let loop ((xs opts) (may-fail? #f) (fails '()))
+      (cond
+       ((null? xs) (cons may-fail? (reverse fails)))
+       ((may-fail-marker? (car xs))
+        (loop (cdr xs) #t fails))
+       ((fails-when-marker? (car xs))
+        (when (null? (cdr xs)) (error 'register-refined! "missing predicate after #:fails-when"))
+        (loop (cddr xs) may-fail? (cons (normalize-pred-call (cadr xs)) fails)))
+       (else (error 'register-refined! "unknown refined-function option" (car xs))))))
+
+  (define (parse-refined-extra maybe)
+    (let loop ((xs maybe) (opts '()) (fuel (current-refinement-fuel)))
+      (cond
+       ((null? xs) (cons opts fuel))
+       ((number? (car xs)) (loop (cdr xs) opts (car xs)))
+       ((list? (car xs)) (loop (cdr xs) (append opts (car xs)) fuel))
+       (else (error 'register-refined! "bad optional argument" (car xs))))))
+
+  (define (register-refined! name input-specs return-spec body . maybe)
     (let* ((nm (->symbol name 'register-refined!))
            (inputs (normalize-specs input-specs))
            (ret (normalize-return-spec return-spec))
-           (fuel (fuel-arg maybe-fuel))
-           (body-db (term->debruijn/free (spec-names inputs) body))
-           (f (make-refined nm inputs ret body body-db fuel)))
+           (extra (parse-refined-extra maybe))
+           (effect (parse-refined-options (car extra)))
+           (fuel (cdr extra))
+           (f (make-refined nm inputs ret body fuel (car effect) (cdr effect))))
       (hashtable-set! refined-functions nm f)
       f))
 
@@ -343,9 +370,9 @@
 
   (define-syntax define/refined
     (syntax-rules ()
-      ((_ name (spec ...) returns ret body)
+      ((_ name (spec ...) returns ret opts ... body)
        (define name
-         (register-refined! 'name '(spec ...) 'ret (ruplc body))))))
+         (register-refined! 'name '(spec ...) 'ret (ruplc body) '(opts ...))))))
 
   (define-syntax define-refined
     (syntax-rules ()
@@ -387,7 +414,7 @@
            (fuel (if (null? maybe-fuel) (upred-fuel p) (car maybe-fuel))))
       (unless (= (length args) (length (upred-args p)))
         (error 'eval-predicate "predicate arity mismatch" (upred-name p)))
-      (eval-sym fuel args (upred-body p))))
+      (eval-sym fuel args (upred-body-db p))))
 
   (define (eval-predicate-call call env . maybe-fuel)
     (let* ((p (lookup-upred (car call)))
@@ -414,6 +441,9 @@
                 (predicate-error-cond outs)
                 (predicate-timeout-cond outs)
                 (predicate-non-bool-cond outs))))
+
+  (define (okCond outs)
+    (sAny (filter-map (lambda (o) (and (eq? (outcome-tag o) 'ok) (outcome-pc o))) outs)))
 
   (define (input-assumptions inputs env)
     (append-map
@@ -504,24 +534,65 @@
   (define (with-assumptions assumptions cond)
     (sAll (append assumptions (list cond))))
 
-  (define (run-refinement-check name inputs ret body-db fuel)
-    (let* ((c (uplc-symbolic-compile fuel (spec-inputs inputs) body-db))
+  (define (predicate-call-label call)
+    (symbol->string (car call)))
+
+  (define (fail-conditions env calls)
+    (map (lambda (call)
+           (cons (predicate-call-label call)
+                 (predicate-true-cond (eval-predicate-call call env))))
+         calls))
+
+  (define (safety-obligations c assumptions outs may-fail? fail-conds)
+    (if may-fail?
+        '()
+        (let* ((fail-union (sAny (map cdr fail-conds)))
+               (outside-fails (if (null? fail-conds) (s-bool #t) (sNot fail-union)))
+               (label (if (null? fail-conds)
+                          "body-does-not-error"
+                          "body-does-not-error-outside-fails")))
+          (list
+           (run-obligation c label 'safety 'unsat
+                           (with-assumptions assumptions
+                             (sAll (list outside-fails (errorCond outs)))))))))
+
+  (define (must-fail-obligations c assumptions outs fail-conds)
+    (append-map
+     (lambda (fc)
+       (let ((label (car fc)) (cond (cdr fc)))
+         (list
+          (run-obligation c (string-append "fails-when-" label "-satisfiable")
+                          'failure-domain 'sat
+                          (with-assumptions assumptions cond))
+          (run-obligation c (string-append "fails-when-" label "-error-reachable")
+                          'must-fail 'sat
+                          (with-assumptions assumptions (sAll (list cond (errorCond outs)))))
+          (run-obligation c (string-append "fails-when-" label "-no-success")
+                          'must-fail 'unsat
+                          (with-assumptions assumptions (sAll (list cond (okCond outs))))))))
+     fail-conds))
+
+  (define (run-refinement-check name inputs ret body fuel may-fail? fail-calls)
+    (let* ((body-db (term->debruijn/free (spec-names inputs) body))
+           (c (uplc-symbolic-compile fuel (spec-inputs inputs) body-db))
            (outs (compiled-result c))
            (env (symbolic-env inputs))
            (assumptions (input-assumptions inputs env))
-           (assume-cond (sAll assumptions)))
+           (assume-cond (sAll assumptions))
+           (fail-conds (fail-conditions env fail-calls)))
       (let ((obligations
-             (list
-              (run-obligation c "assumptions-satisfiable" 'vacuity 'sat assume-cond)
-              (run-obligation c "body-does-not-error" 'safety 'unsat
-                              (with-assumptions assumptions (errorCond outs)))
-              (run-obligation c "body-does-not-timeout" 'fuel 'unsat
-                              (with-assumptions assumptions (timeoutCond outs)))
-              (run-obligation c "return-has-declared-type" 'return-type 'unsat
-                              (with-assumptions assumptions (return-type-violation outs ret)))
-              (run-obligation c "return-predicates-hold" 'return-refinement 'unsat
-                              (with-assumptions assumptions
-                                (return-predicate-violation outs env ret))))))
+             (append
+              (list (run-obligation c "assumptions-satisfiable" 'vacuity 'sat assume-cond))
+              (safety-obligations c assumptions outs may-fail? fail-conds)
+              (list
+               (run-obligation c "body-does-not-timeout" 'fuel 'unsat
+                               (with-assumptions assumptions (timeoutCond outs)))
+               (run-obligation c "return-has-declared-type" 'return-type 'unsat
+                               (with-assumptions assumptions (return-type-violation outs ret)))
+               (run-obligation c "return-predicates-hold" 'return-refinement 'unsat
+                               (with-assumptions assumptions
+                                 (return-predicate-violation outs env ret))))
+              (must-fail-obligations c assumptions outs fail-conds))))
         (make-verification name
                            (andmap refinement-obligation-ok? obligations)
                            obligations
@@ -530,9 +601,8 @@
   (define (check-refinement name input-specs return-spec body . maybe-fuel)
     (let* ((inputs (normalize-specs input-specs))
            (ret (normalize-return-spec return-spec))
-           (fuel (fuel-arg maybe-fuel))
-           (body-db (term->debruijn/free (spec-names inputs) body)))
-      (run-refinement-check (->symbol name 'check-refinement) inputs ret body-db fuel)))
+           (fuel (fuel-arg maybe-fuel)))
+      (run-refinement-check (->symbol name 'check-refinement) inputs ret body fuel #f '())))
 
   (define (verify-refined-function f)
     (let ((rf (if (refined-function? f) f (lookup-refined f))))
@@ -540,7 +610,9 @@
                             (refined-inputs rf)
                             (refined-return rf)
                             (refined-function-body rf)
-                            (refined-fuel rf))))
+                            (refined-fuel rf)
+                            (refined-may-fail? rf)
+                            (refined-fails-when rf))))
 
   ;;; ---- reporting --------------------------------------------------------
   (define (obligation-line o)
