@@ -272,14 +272,51 @@ branching:
     (lam v v)))
 ```
 
-Registered refined functions also expose their UPLC lambda with
-`refined-function-term`, which gives an explicit inline composition path:
+Refined functions compose with `refined-call`. Calls inline the callee's exact
+UPLC body by default, so the caller can use every relationship exposed by the
+implementation:
 
 ```scheme
 (define/refined composed
   ((x integer #:where (notZero x)))
   #:returns (r integer)
-  [(unquote (refined-function-term safeDiv)) x (con integer 1)])
+  (refined-call safeDiv x (con integer 1)))
+```
+
+Summary mode can be selected explicitly when modular verification is preferred.
+It proves the callee once, checks its argument types and input predicates at the
+guarded call site, and constrains a fresh result with the callee's declared return
+type and predicates:
+
+```scheme
+(refined-call safeDiv x y)             ; exact UPLC body, the default
+(refined-call #:inline safeDiv x y)    ; exact UPLC body explicitly
+(refined-call #:summary safeDiv x y)   ; summarized contract
+```
+
+Inline calls expose implementation-specific relationships and increase symbolic
+expansion. They do not create a callee verification dependency; the inlined body
+is checked directly as part of the caller.
+
+Calls written with a fully applied `refined-function-term` remain compatible and
+are summarized as well. The term itself is still executable UPLC outside the
+verifier. Callee verification is a dependency of the caller, so a false or
+unverified callee contract cannot be used as an assumption.
+
+Return predicates may relate the result to input arguments. This is required
+for modular Boolean checkers whose `true` branch establishes a fact used later:
+
+```scheme
+(define-upred positiveWhenTrue
+  ((ok bool) (x integer))
+  (case ok
+    (con bool #t)
+    [(builtin lessThanInteger) (con integer 0) x]))
+
+(define/refined is-positive
+  ((x integer))
+  #:returns (ok bool #:where (positiveWhenTrue ok x))
+  [(builtin lessThanInteger) (con integer 0) x])
 ```
 
 Partial functions can be specified explicitly. `#:may-fail` allows UPLC `error`
@@ -318,12 +355,15 @@ chez --script example-refinement-usecases.ss
 chez --script example-refinement-usecases.ss --verbose
 chez --script example-refinement-complex-predicates.ss
 chez --script example-refinement-complex-predicates.ss --verbose
+chez --script example-refinement-branching.ss
+chez --script example-refinement-branching.ss --verbose
 chez --script example-refinement-contract.ss
 chez --script example-refinement-contract.ss --verbose
 ```
 
-All of the above build UPLC terms directly (no parser/DSL), so they stay
-FFI-free and run anywhere z3 is installed.
+Refinement declarations use the same `uplc` and `define-uplc-syntax` expansion
+system as `(plutuss dsl)`. The shared syntax layer emits symbolic builtin names,
+so refinement-only programs remain FFI-free and run anywhere z3 is installed.
 
 ## Flat (binary) codec
 

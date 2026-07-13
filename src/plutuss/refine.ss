@@ -7,10 +7,13 @@
   (export
    ;; registries and syntax
    current-refinement-fuel clear-refinements!
-   define-upred define/refined define-refined verify/refine
+   define-upred define/refined define-refined refined-call verify/refine
+   uplc define-uplc-syntax
+   lam con builtin constr I B List Map Constr
+   integer bytestring bool unit data pair
    register-upred! lookup-upred upred?
    register-refined! lookup-refined refined-function?
-   refined-function-term refined-function-body
+   refined-function-term refined-function-inline-term refined-function-body
    refined-may-fail? refined-fails-when
    ;; predicate evaluation
    eval-predicate eval-predicate-call
@@ -28,6 +31,7 @@
    term->debruijn/free normalize-refinement-spec normalize-return-spec)
   (import (chezscheme)
           (plutuss base)
+          (plutuss dsl core)
           (plutuss smt)
           (plutuss compile))
 
@@ -35,10 +39,12 @@
 
   (define upreds (make-eq-hashtable))
   (define refined-functions (make-eq-hashtable))
+  (define verification-cache (make-eq-hashtable))
 
   (define (clear-refinements!)
     (hashtable-clear! upreds)
-    (hashtable-clear! refined-functions))
+    (hashtable-clear! refined-functions)
+    (hashtable-clear! verification-cache))
 
   ;;; ---- small helpers ----------------------------------------------------
   (define (filter-map f xs)
@@ -72,146 +78,6 @@
   (define (fuel-arg maybe)
     (if (null? maybe) (current-refinement-fuel) (car maybe)))
 
-  ;;; ---- small FFI-free UPLC syntax for refinement declarations ----------
-  ;; This intentionally emits builtin names as symbols instead of descriptor
-  ;; records, so refinement checking does not load native crypto libraries.
-  (define (->bytes-lite v)
-    (cond ((bytevector? v) v)
-          ((list? v) (apply bytevector v))
-          (else (error 'refine-uplc "bytestring expects a bytevector or byte list" v))))
-
-  (define-syntax runq
-    (syntax-rules (unquote)
-      ((_ (unquote e)) e)
-      ((_ e) e)))
-
-  (define-syntax ruplc-type
-    (syntax-rules () ((_ t) (quote t))))
-
-  (define-syntax ruplc-cval
-    (syntax-rules (integer bytestring string bool unit data list pair unquote)
-      ((_ t (unquote e)) e)
-      ((_ integer v) v)
-      ((_ bytestring v) (->bytes-lite v))
-      ((_ string v) v)
-      ((_ bool v) v)
-      ((_ unit v) '())
-      ((_ data v) v)
-      ((_ (list t) (e ...)) (list (ruplc-cval t e) ...))
-      ((_ (pair a b) (x y)) (cons (ruplc-cval a x) (ruplc-cval b y)))
-      ((_ (pair a b) (x . y)) (cons (ruplc-cval a x) (ruplc-cval b y)))))
-
-  (define-syntax ruplc-list
-    (syntax-rules (unquote-splicing)
-      ((_ ()) '())
-      ((_ ((unquote-splicing e) . rest)) (append e (ruplc-list rest)))
-      ((_ (t . rest)) (cons (ruplc t) (ruplc-list rest)))))
-
-  (define-syntax ruplc-app
-    (syntax-rules (unquote-splicing)
-      ((_ acc ()) acc)
-      ((_ acc ((unquote-splicing e) . rest))
-       (ruplc-app (fold-left (lambda (f a) (vector 'app f a)) acc e) rest))
-      ((_ acc (a . rest)) (ruplc-app (vector 'app acc (ruplc a)) rest))))
-
-  (define-syntax ruplc
-    (lambda (stx)
-      (define macro-id (car (syntax->list stx)))
-      (define (literal datum ctx) (datum->syntax macro-id datum))
-      (define (head-name x)
-        (and (identifier? x)
-             (let ((d (syntax->datum x))) (and (symbol? d) d))))
-      (define (unquote-form? x)
-        (syntax-case x ()
-          ((h e) (let ((h* (head-name #'h)))
-                   (and h* (eq? h* 'unquote))))
-          (_ #f)))
-      (define (unquote-expr x)
-        (syntax-case x () ((_ e) #'e)))
-      (define (binder-expr x)
-        (if (unquote-form? x)
-            (unquote-expr x)
-            (let ((d (syntax->datum x)))
-              (unless (symbol? d) (syntax-error x "lambda binder must be an identifier"))
-              (literal (symbol->string d) x))))
-      (define (cval-expr ty val)
-        (if (unquote-form? val)
-            (unquote-expr val)
-            (let ((td (syntax->datum ty)))
-              (cond
-               ((eq? td 'bytestring) #`(->bytes-lite #,val))
-               ((eq? td 'unit) #''())
-               ((and (pair? td) (eq? (car td) 'list))
-                (let ((items (syntax->list val)))
-                  (if items
-                      #`(list #,@(map (lambda (x) (cval-expr (literal (cadr td) ty) x)) items))
-                      val)))
-               ((and (pair? td) (eq? (car td) 'pair))
-                (syntax-case val ()
-                  ((a b) #`(cons #,(cval-expr (literal (cadr td) ty) #'a)
-                                  #,(cval-expr (literal (caddr td) ty) #'b)))
-                  ((a . b) #`(cons #,(cval-expr (literal (cadr td) ty) #'a)
-                                    #,(cval-expr (literal (caddr td) ty) #'b)))
-                  (_ val)))
-               (else val)))))
-      (define (term-list-expr xs)
-        #`(list #,@(map parse xs)))
-      (define (app-chain f args)
-        (if (null? args)
-            f
-            (app-chain #`(vector 'app #,f #,(parse (car args))) (cdr args))))
-      (define (parse x)
-        (if (unquote-form? x)
-            (unquote-expr x)
-            (syntax-case x ()
-              (id
-               (identifier? #'id)
-               (let ((d (syntax->datum #'id)))
-                 #`(vector 'var #,(literal (symbol->string d) #'id))))
-              ((h . rest)
-               (let ((h* (head-name #'h))
-                     (parts (syntax->list #'rest)))
-                 (case h*
-                   ((lam)
-                    (unless (and parts (= (length parts) 2))
-                      (syntax-error x "lam expects a binder and a body"))
-                    #`(vector 'lam #,(binder-expr (car parts)) #,(parse (cadr parts))))
-                   ((delay)
-                    (unless (and parts (= (length parts) 1))
-                      (syntax-error x "delay expects one term"))
-                    #`(vector 'delay #,(parse (car parts))))
-                   ((force)
-                    (unless (and parts (= (length parts) 1))
-                      (syntax-error x "force expects one term"))
-                    #`(vector 'force #,(parse (car parts))))
-                   ((con)
-                    (unless (and parts (= (length parts) 2))
-                      (syntax-error x "con expects a type and a value"))
-                    #`(vector 'con
-                              (cons '#,(literal (syntax->datum (car parts)) (car parts))
-                                    #,(cval-expr (car parts) (cadr parts)))))
-                   ((builtin)
-                    (unless (and parts (= (length parts) 1))
-                      (syntax-error x "builtin expects one name"))
-                    #`(vector 'builtin '#,(literal (syntax->datum (car parts)) (car parts))))
-                   ((error)
-                    (unless (null? parts) (syntax-error x "error expects no arguments"))
-                    #`(vector 'uerror))
-                   ((constr)
-                    (unless (and parts (>= (length parts) 1))
-                      (syntax-error x "constr expects a tag"))
-                    #`(vector 'constr #,(car parts) #,(term-list-expr (cdr parts))))
-                   ((case)
-                    (unless (and parts (>= (length parts) 1))
-                      (syntax-error x "case expects a scrutinee"))
-                    #`(vector 'case #,(parse (car parts)) #,(term-list-expr (cdr parts))))
-                   (else
-                    (unless parts (syntax-error x "empty application"))
-                    (app-chain (parse #'h) parts)))))
-              (_ (syntax-error x "bad UPLC term")))))
-      (syntax-case stx ()
-        ((_ body) (parse #'body)))))
-
   ;;; ---- named/free variable conversion ----------------------------------
   ;; Like frontend:name->debruijn, but starts with a caller-supplied free scope.
   ;; Scope order matches the symbolic compiler environment: first name is Var 1.
@@ -243,6 +109,11 @@
                         (map (lambda (b) (conv b scope)) (vector-ref t 2))))
         ((constr) (vector 'constr (vector-ref t 1)
                           (map (lambda (f) (conv f scope)) (vector-ref t 2))))
+        ((assumption-call)
+         (make-assumption-call (vector-ref t 1)
+                               (vector-ref t 2)
+                               (vector-ref t 3)
+                               (map (lambda (a) (conv a scope)) (vector-ref t 4))))
         (else (error 'term->debruijn/free "bad node" t))))
     (conv term initial-scope))
 
@@ -304,6 +175,7 @@
            (fuel (fuel-arg maybe-fuel))
            (p (make-upred nm args body fuel)))
       (hashtable-set! upreds nm p)
+      (hashtable-clear! verification-cache)
       p))
 
   (define (lookup-upred name)
@@ -322,9 +194,62 @@
   (define (refined-may-fail? f)  (vector-ref f 6))
   (define (refined-fails-when f) (vector-ref f 7))
 
-  (define (refined-function-term f)
+  (define refined-marker-prefix "$plutuss.refined:")
+  (define refined-zero-marker-prefix "$plutuss.refined-zero:")
+
+  (define (refined-marker name)
+    (string-append refined-marker-prefix (symbol->string name)))
+
+  (define (refined-zero-marker name)
+    (string-append refined-zero-marker-prefix (symbol->string name)))
+
+  (define (refined-function-inline-term f)
     (let ((rf (if (refined-function? f) f (lookup-refined f))))
-      (wrap-named-lams (spec-names (refined-inputs rf)) (refined-function-body rf))))
+      (wrap-named-lams (spec-names (refined-inputs rf))
+                       (refined-function-body rf))))
+
+  (define (rename-bound-variable term old new)
+    (case (vector-ref term 0)
+      ((var)
+       (if (and (string? (vector-ref term 1))
+                (string=? (vector-ref term 1) old))
+           (vector 'var new)
+           term))
+      ((lam)
+       (if (string=? (vector-ref term 1) old)
+           term
+           (vector 'lam (vector-ref term 1)
+                   (rename-bound-variable (vector-ref term 2) old new))))
+      ((app) (vector 'app
+                     (rename-bound-variable (vector-ref term 1) old new)
+                     (rename-bound-variable (vector-ref term 2) old new)))
+      ((delay) (vector 'delay (rename-bound-variable (vector-ref term 1) old new)))
+      ((force) (vector 'force (rename-bound-variable (vector-ref term 1) old new)))
+      ((case) (vector 'case
+                      (rename-bound-variable (vector-ref term 1) old new)
+                      (map (lambda (b) (rename-bound-variable b old new))
+                           (vector-ref term 2))))
+      ((constr) (vector 'constr
+                        (vector-ref term 1)
+                        (map (lambda (field) (rename-bound-variable field old new))
+                             (vector-ref term 2))))
+      ((con builtin uerror) term)
+      (else (error 'rename-bound-variable "bad UPLC node" term))))
+
+  (define (refined-function-term f)
+    (let* ((rf (if (refined-function? f) f (lookup-refined f)))
+           (names (spec-names (refined-inputs rf))))
+      (if (null? names)
+          (let ((marker (refined-zero-marker (refined-name rf))))
+            (vector 'app
+                    (vector 'lam marker (refined-function-body rf))
+                    (vector 'con (cons 'unit '()))))
+          (let* ((original (name->string (car names)))
+                 (marker (refined-marker (refined-name rf)))
+                 (inner (wrap-named-lams (cdr names) (refined-function-body rf))))
+            ;; Binder names disappear during de Bruijn conversion, so this
+            ;; marker has no runtime or costing effect.
+            (vector 'lam marker (rename-bound-variable inner original marker))))))
 
   (define (parse-refined-options opts)
     (let loop ((xs opts) (may-fail? #f) (fails '()))
@@ -354,6 +279,7 @@
            (fuel (cdr extra))
            (f (make-refined nm inputs ret body fuel (car effect) (cdr effect))))
       (hashtable-set! refined-functions nm f)
+      (hashtable-clear! verification-cache)
       f))
 
   (define (lookup-refined name)
@@ -366,17 +292,39 @@
     (syntax-rules ()
       ((_ name ((arg kind) ...) body)
        (define name
-         (register-upred! 'name '((arg kind) ...) (ruplc body))))))
+         (register-upred! 'name '((arg kind) ...) (uplc body))))))
 
   (define-syntax define/refined
     (syntax-rules ()
       ((_ name (spec ...) returns ret opts ... body)
        (define name
-         (register-refined! 'name '(spec ...) 'ret (ruplc body) '(opts ...))))))
+         (register-refined! 'name '(spec ...) 'ret (uplc body) '(opts ...))))))
 
   (define-syntax define-refined
     (syntax-rules ()
       ((_ . rest) (define/refined . rest))))
+
+  (%define-uplc-transformer refined-call
+    (lambda (stx)
+      (define (option=? id expected)
+        (let ((datum (syntax->datum id)))
+          (and (symbol? datum)
+               (string=? (symbol->string datum) expected))))
+      (define (explicit-call parts inline?)
+        (syntax-case parts ()
+          ((name arg ...)
+           (if inline?
+               #'(uplc [(unquote (refined-function-inline-term 'name)) arg ...])
+               #'(uplc [(unquote (refined-function-term 'name)) arg ...])))
+          (_ (syntax-error stx "refined-call option requires a function name"))))
+      (syntax-case stx ()
+        ((_ head rest ...)
+         (cond ((option=? #'head "inline")
+                (explicit-call #'(rest ...) #t))
+               ((option=? #'head "summary")
+                (explicit-call #'(rest ...) #f))
+               (else
+                #'(uplc [(unquote (refined-function-inline-term 'head)) rest ...])))))))
 
   (define-syntax verify/refine
     (syntax-rules ()
@@ -414,7 +362,13 @@
            (fuel (if (null? maybe-fuel) (upred-fuel p) (car maybe-fuel))))
       (unless (= (length args) (length (upred-args p)))
         (error 'eval-predicate "predicate arity mismatch" (upred-name p)))
-      (eval-sym fuel args (upred-body-db p))))
+      (let* ((types (sAll
+                     (map (lambda (spec arg)
+                            (value-kind-guard arg (rspec-kind spec)))
+                          (upred-args p) args)))
+             (outs (eval-sym fuel args (upred-body-db p))))
+        (append (map-pc types outs)
+                (map-pc (sNot types) err)))))
 
   (define (eval-predicate-call call env . maybe-fuel)
     (let* ((p (lookup-upred (car call)))
@@ -423,6 +377,7 @@
       (eval-predicate p args fuel)))
 
   (define (proj-guard* p) (vector-ref p 1))
+  (define (proj-val* p) (vector-ref p 2))
 
   (define (predicate-true-cond outs) (okBoolCond outs #t))
   (define (predicate-false-cond outs) (okBoolCond outs #f))
@@ -466,13 +421,16 @@
       ((string str) (proj-guard* (as-string v)))
       ((data) (proj-guard* (as-data v)))
       ((list) (proj-guard* (as-const-list v)))
+      ((dataList) (proj-guard* (as-data-list v)))
+      ((pairDataList dataPairList) (proj-guard* (as-pair-data-list v)))
+      ((array) (proj-guard* (as-array v)))
       ((unit)
        (cond ((const-unit? v) (s-bool #t))
              ((eq? (symv-tag v) 'dyn) (v-is-con "VUnit" (vector-ref v 1)))
              (else (s-bool #f))))
       ((anyV val)
        (if (encode-val? v) (s-bool #t) (s-bool #f)))
-      (else (s-bool #t))))
+      (else (error 'value-kind-guard "unsupported refinement kind" kind))))
 
   (define (return-type-violation outs ret)
     (sAny
@@ -498,6 +456,129 @@
            outs))
         (rspec-preds ret)))))
 
+  ;;; ---- modular refined calls -------------------------------------------
+  (define (predicate-assumptions specs env)
+    (append-map
+     (lambda (spec)
+       (map (lambda (call)
+              (predicate-true-cond (eval-predicate-call call env)))
+            (rspec-preds spec)))
+     specs))
+
+  (define (typed-assumptions specs env)
+    (map (lambda (spec)
+           (value-kind-guard (env-ref env (rspec-name spec)) (rspec-kind spec)))
+         specs))
+
+  (define (make-refined-summary-handler rf)
+    (lambda (args result fresh-input)
+      (let* ((inputs (refined-inputs rf))
+             (ret (refined-return rf))
+             (env (map cons (spec-names inputs) args))
+             (pre (sAll (append (typed-assumptions inputs env)
+                                (predicate-assumptions inputs env))))
+             (fails (sAny
+                     (map (lambda (call)
+                            (predicate-true-cond (eval-predicate-call call env)))
+                          (refined-fails-when rf))))
+             (result-env (cons (cons (rspec-name ret) result) env))
+             (post (sAll
+                    (cons (value-kind-guard result (rspec-kind ret))
+                          (map (lambda (call)
+                                 (predicate-true-cond
+                                  (eval-predicate-call call result-env)))
+                               (rspec-preds ret)))))
+             (arbitrary-failure
+              (if (refined-may-fail? rf)
+                  (let ((p (as-bool
+                            (fresh-input
+                             (string-append "$call." (symbol->string (refined-name rf))
+                                            ".may-fail")
+                             'bool))))
+                    (sAll (list (proj-guard* p) (proj-val* p))))
+                  (s-bool #f)))
+             (fails? (sOr fails arbitrary-failure))
+             (success (sAll (list pre (sNot fails?) post)))
+             (failure (sOr (sNot pre) (sAnd pre fails?))))
+        (append (map-pc success (ok result))
+                (map-pc failure err)))))
+
+  (define (string-prefix? prefix s)
+    (let ((n (string-length prefix)))
+      (and (<= n (string-length s))
+           (string=? prefix (substring s 0 n)))))
+
+  (define (term-tag-is? term tag)
+    (and (vector? term)
+         (> (vector-length term) 0)
+         (eq? (vector-ref term 0) tag)))
+
+  (define (refined-marker-term-name term)
+    (define (binder-name binder prefix)
+      (and (string? binder)
+           (string-prefix? prefix binder)
+           (let ((suffix
+                  (substring binder (string-length prefix) (string-length binder))))
+             (and (> (string-length suffix) 0)
+                  (string->symbol suffix)))))
+    (cond
+     ((term-tag-is? term 'lam)
+      (binder-name (vector-ref term 1) refined-marker-prefix))
+     ((term-tag-is? term 'app)
+      (let ((fn (vector-ref term 1)) (arg (vector-ref term 2)))
+        (and (term-tag-is? fn 'lam)
+             (term-tag-is? arg 'con)
+             (eq? (car (vector-ref arg 1)) 'unit)
+             (binder-name (vector-ref fn 1) refined-zero-marker-prefix))))
+     (else #f)))
+
+  (define (split-refined-call term)
+    (let loop ((head term) (args '()))
+      (cond ((refined-marker-term-name head)
+             => (lambda (name) (values name args)))
+            ((term-tag-is? head 'app)
+             (loop (vector-ref head 1) (cons (vector-ref head 2) args)))
+            (else (values #f #f)))))
+
+  (define (lower-refined-calls caller body)
+    (let ((dependencies '()))
+      (define (record-dependency! rf)
+        (unless (memq rf dependencies)
+          (set! dependencies (cons rf dependencies))))
+      (define (walk term)
+        (call-with-values
+         (lambda () (split-refined-call term))
+         (lambda (callee-name call-args)
+           (if callee-name
+               (let* ((rf (lookup-refined callee-name))
+                      (expected (length (refined-inputs rf)))
+                      (actual (length call-args)))
+                 (unless (= actual expected)
+                   (error 'lower-refined-calls
+                          "refined calls must be fully applied"
+                          callee-name expected actual))
+                 (record-dependency! rf)
+                 (make-assumption-call
+                  (string-append "$call." (symbol->string caller) "."
+                                 (symbol->string callee-name) ".result")
+                  (rspec-kind (refined-return rf))
+                  (make-refined-summary-handler rf)
+                  (map walk call-args)))
+               (case (vector-ref term 0)
+                 ((var con builtin uerror) term)
+                 ((lam) (vector 'lam (vector-ref term 1) (walk (vector-ref term 2))))
+                 ((app) (vector 'app (walk (vector-ref term 1))
+                                (walk (vector-ref term 2))))
+                 ((delay) (vector 'delay (walk (vector-ref term 1))))
+                 ((force) (vector 'force (walk (vector-ref term 1))))
+                 ((case) (vector 'case (walk (vector-ref term 1))
+                                 (map walk (vector-ref term 2))))
+                 ((constr) (vector 'constr (vector-ref term 1)
+                                   (map walk (vector-ref term 2))))
+                 (else (error 'lower-refined-calls "bad UPLC node" term)))))))
+      (let ((lowered (walk body)))
+        (values lowered (reverse dependencies)))))
+
   ;;; ---- obligations ------------------------------------------------------
   (define (make-obligation name kind expected actual smtlib)
     (vector 'refinement-obligation name kind expected actual smtlib))
@@ -519,6 +600,25 @@
   (define (refinement-verification-ok? v)         (vector-ref v 2))
   (define (refinement-verification-obligations v) (vector-ref v 3))
   (define (refinement-verification-compiled v)    (vector-ref v 4))
+
+  (define verification-stack (make-parameter '()))
+
+  (define (cyclic-verification name)
+    (let ((obligation
+           (make-obligation
+            (string-append "callee-" (symbol->string name) "-verified")
+            'dependency 'verified 'cyclic "")))
+      (make-verification name #f (list obligation) #f)))
+
+  (define (dependency-obligations dependencies results)
+    (map (lambda (rf result)
+           (make-obligation
+            (string-append "callee-" (symbol->string (refined-name rf)) "-verified")
+            'dependency
+            'verified
+            (if (refinement-verification-ok? result) 'verified 'failed)
+            ""))
+         dependencies results))
 
   (define (labeled name cond) (cons name cond))
   (define (query-smtlib c label cond)
@@ -572,7 +672,7 @@
                           (with-assumptions assumptions (sAll (list cond (okCond outs))))))))
      fail-conds))
 
-  (define (run-refinement-check name inputs ret body fuel may-fail? fail-calls)
+  (define (run-refinement-check name inputs ret body fuel may-fail? fail-calls dependencies)
     (let* ((body-db (term->debruijn/free (spec-names inputs) body))
            (c (uplc-symbolic-compile fuel (spec-inputs inputs) body-db))
            (outs (compiled-result c))
@@ -582,6 +682,7 @@
            (fail-conds (fail-conditions env fail-calls)))
       (let ((obligations
              (append
+              dependencies
               (list (run-obligation c "assumptions-satisfiable" 'vacuity 'sat assume-cond))
               (safety-obligations c assumptions outs may-fail? fail-conds)
               (list
@@ -599,20 +700,43 @@
                            c))))
 
   (define (check-refinement name input-specs return-spec body . maybe-fuel)
-    (let* ((inputs (normalize-specs input-specs))
+    (let* ((nm (->symbol name 'check-refinement))
+           (inputs (normalize-specs input-specs))
            (ret (normalize-return-spec return-spec))
            (fuel (fuel-arg maybe-fuel)))
-      (run-refinement-check (->symbol name 'check-refinement) inputs ret body fuel #f '())))
+      (parameterize ((verification-stack (cons nm (verification-stack))))
+        (call-with-values
+         (lambda () (lower-refined-calls nm body))
+         (lambda (lowered dependencies)
+           (let ((results (map verify-refined-function dependencies)))
+             (run-refinement-check nm inputs ret lowered fuel #f '()
+                                   (dependency-obligations dependencies results))))))))
 
   (define (verify-refined-function f)
-    (let ((rf (if (refined-function? f) f (lookup-refined f))))
-      (run-refinement-check (refined-name rf)
-                            (refined-inputs rf)
-                            (refined-return rf)
-                            (refined-function-body rf)
-                            (refined-fuel rf)
-                            (refined-may-fail? rf)
-                            (refined-fails-when rf))))
+    (let* ((rf (if (refined-function? f) f (lookup-refined f)))
+           (name (refined-name rf))
+           (cached (hashtable-ref verification-cache name #f)))
+      (cond
+       (cached cached)
+       ((memq name (verification-stack)) (cyclic-verification name))
+       (else
+        (parameterize ((verification-stack (cons name (verification-stack))))
+          (let ((result
+                 (call-with-values
+                  (lambda () (lower-refined-calls name (refined-function-body rf)))
+                  (lambda (lowered dependencies)
+                    (let ((results (map verify-refined-function dependencies)))
+                      (run-refinement-check
+                       name
+                       (refined-inputs rf)
+                       (refined-return rf)
+                       lowered
+                       (refined-fuel rf)
+                       (refined-may-fail? rf)
+                       (refined-fails-when rf)
+                       (dependency-obligations dependencies results)))))))
+            (hashtable-set! verification-cache name result)
+            result))))))
 
   ;;; ---- reporting --------------------------------------------------------
   (define (obligation-line o)

@@ -15,6 +15,7 @@
    ;; outcomes and projections
    outcome-tag outcome-pc outcome-val ok err timeout bind-out map-pc
    encode-val? as-int as-bytes as-string as-bool as-data as-const-list
+   as-data-list as-pair-data-list as-array
    ;; compatibility helpers from the previous compiler API
    symr symr-inc symr-err symr-val junk
    merge-val sym-merge reify-fo reify-v reify-err
@@ -22,6 +23,7 @@
    const->sexpr data->sexpr const-literal sym-lookup
    builtin-name builtin-spec expected-args
    ;; evaluator
+   make-assumption-call assumption-call?
    sym-eval eval-sym sym-apply apply-sym sym-force force-sym sym-case case-sym
    eval-builtin-sym
    ;; inputs and top-level driver
@@ -406,6 +408,30 @@
           ((record? b) (record-field b 'name))
           (else (error 'compile "bad builtin descriptor" b))))
 
+  ;;; ---- assumption calls -------------------------------------------------
+  ;; Assumption calls are compiler-only terms installed by higher-level
+  ;; verification systems.  HANDLER receives the evaluated arguments, a fresh
+  ;; symbolic result, and a fresh-input allocator, and returns guarded outcomes.
+  (define (make-assumption-call name result-kind handler args)
+    (unless (or (symbol? name) (string? name))
+      (error 'make-assumption-call "expected a symbol/string name" name))
+    (unless (procedure? handler)
+      (error 'make-assumption-call "expected a summary handler" handler))
+    (unless (list? args)
+      (error 'make-assumption-call "expected an argument list" args))
+    (vector 'assumption-call name result-kind handler args))
+
+  (define (assumption-call? t)
+    (and (vector? t)
+         (> (vector-length t) 0)
+         (eq? (vector-ref t 0) 'assumption-call)))
+
+  (define current-fresh-input
+    (make-parameter
+     (lambda (name kind)
+       (error 'eval-sym "assumption call evaluated outside uplc-symbolic-compile"
+              name kind))))
+
   ;;; ---- evaluator --------------------------------------------------------
   (define (branch-outcomes branches . maybe-extra)
     (let ((extra (if (null? maybe-extra) '() (car maybe-extra))))
@@ -447,6 +473,15 @@
             ((case scrut alts)
              (bind-out (eval-sym n rho scrut)
                (lambda (v) (case-sym n rho v alts))))
+            ((assumption-call name result-kind handler args)
+             (bind-out (eval-list-sym n rho args)
+               (lambda (vals)
+                 (if (and (eq? (symv-tag vals) 'constr)
+                          (s-beq (vector-ref vals 1) (s-int -1)))
+                     (handler (vector-ref vals 2)
+                              ((current-fresh-input) name result-kind)
+                              (current-fresh-input))
+                     err))))
             ((uerror) err)
             (else (error 'eval-sym "bad term" t))))))
   (define sym-eval eval-sym)
@@ -1188,8 +1223,9 @@
         ((data) (make-syminput (sv-const (sc-data (s-atom n))) (list (cons n 'data)) (list (s-app "data_valid" (list (s-atom n))))))
         ((unit) (make-syminput (sv-const sc-unit) '() '()))
         ((dataList) (make-syminput (sv-const (sc-data-list (s-atom n))) (list (cons n 'dataList)) (list (s-app "dlist_valid" (list (s-atom n))))))
-        ((pairDataList) (make-syminput (sv-const (sc-pair-data-list (s-atom n))) (list (cons n 'dataPairList)) (list (s-app "dplist_valid" (list (s-atom n))))))
+        ((pairDataList dataPairList) (make-syminput (sv-const (sc-pair-data-list (s-atom n))) (list (cons n 'dataPairList)) (list (s-app "dplist_valid" (list (s-atom n))))))
         ((list) (make-syminput (sv-const (sc-const-list (s-atom n))) (list (cons n 'valList)) (list (s-app "const_vlist_valid" (list (s-atom n))))))
+        ((array) (make-syminput (sv-const (sc-array (s-atom n))) (list (cons n 'valList)) (list (s-app "const_vlist_valid" (list (s-atom n))))))
         ((anyV val) (make-syminput (sv-dyn (s-atom n)) (list (cons n 'val)) (list (s-app "val_valid" (list (s-atom n))))))
         (else (error 'mk-input "unknown input kind" kind)))))
 
@@ -1200,10 +1236,33 @@
   (define (compiled-sides c)  (vector-ref c 2))
   (define (uplc-symbolic-compile fuel inputs t)
     (let* ((seeded (map (lambda (p) (mk-input (car p) (cdr p))) inputs))
-           (env (map syminput-value seeded)))
-      (make-compiled (eval-sym fuel env t)
-                     (apply append (map syminput-consts seeded))
-                     (apply append (map syminput-sides seeded)))))
+           (env (map syminput-value seeded))
+           (used (make-hashtable string-hash string=?))
+           (counter 0)
+           (extra-consts '())
+           (extra-sides '()))
+      (define (fresh-input base kind)
+        (let find-name ()
+          (let* ((suffix (number->string counter))
+                 (name (sanitize
+                        (string-append
+                         (if (symbol? base) (symbol->string base) base)
+                         "$" suffix))))
+            (set! counter (fx+ counter 1))
+            (if (hashtable-ref used name #f)
+                (find-name)
+                (let ((seed (mk-input name kind)))
+                  (hashtable-set! used name #t)
+                  (set! extra-consts (append extra-consts (syminput-consts seed)))
+                  (set! extra-sides (append extra-sides (syminput-sides seed)))
+                  (syminput-value seed))))))
+      (for-each (lambda (p) (hashtable-set! used (sanitize (car p)) #t)) inputs)
+      (let ((result
+             (parameterize ((current-fresh-input fresh-input))
+               (eval-sym fuel env t))))
+        (make-compiled result
+                       (append (apply append (map syminput-consts seeded)) extra-consts)
+                       (append (apply append (map syminput-sides seeded)) extra-sides)))))
 
   ;;; ---- outcome conditions and goals ------------------------------------
   (define (okBoolCond outs want)

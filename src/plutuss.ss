@@ -40,10 +40,12 @@
           sc-data-list sc-pair-data-list sc-pair-data sc-array sc-g1 sc-g2 sc-ml
           outcome-tag outcome-pc outcome-val ok err timeout bind-out map-pc
           encode-val? as-int as-bytes as-string as-bool as-data as-const-list
+          as-data-list as-pair-data-list as-array
           symr symr-inc symr-err symr-val junk
           merge-val sym-merge reify-fo reify-v reify-err
           const->sexpr data->sexpr const-literal sym-lookup
           builtin-name builtin-spec expected-args
+          make-assumption-call assumption-call?
           sym-eval eval-sym sym-apply apply-sym sym-force force-sym sym-case case-sym
           eval-builtin-sym
           mk-input uplc-symbolic-compile default-fuel
@@ -54,10 +56,10 @@
           compiled->script compiled->smtlib
           ;; UPLC-predicate refinement checker
           current-refinement-fuel clear-refinements!
-          define-upred define/refined define-refined verify/refine
+          define-upred define/refined define-refined refined-call verify/refine
           register-upred! lookup-upred upred?
           register-refined! lookup-refined refined-function?
-          refined-function-term refined-function-body
+          refined-function-term refined-function-inline-term refined-function-body
           refined-may-fail? refined-fails-when
           eval-predicate eval-predicate-call
           predicate-true-cond predicate-false-cond predicate-error-cond

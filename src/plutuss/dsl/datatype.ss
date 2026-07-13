@@ -20,7 +20,7 @@ return uplc node that handles according to the handlers.
 
 (library (plutuss dsl datatype)
   (export define-plutus-type define-plutus-type-Data define-plutus-type-SOP)
-  (import (chezscheme) (plutuss base) (plutuss dsl))
+  (import (chezscheme) (plutuss base) (plutuss dsl core))
 
 (meta define (indexp f lst)
   (let loop ((rest-lst lst) (index 0))
