@@ -684,23 +684,37 @@
          (lambda (next-function)
            (symbolic-apply-list fuel next-function (cdr arguments))))))
 
-  (define (symbolic-apply-value-list fuel function values)
-    (if (= fuel 0)
-        timeout-outcomes
-        (let ((next (- fuel 1)))
-          (branch-outcomes
-           (list
-            (cons (smt-is-ctor "VNil" values)
-                  (successful-outcomes function))
-            (cons (smt-not (smt-is-ctor "VNil" values))
+  ;; Keep CEK semantic fuel independent from the compiler's structural
+  ;; ValList-unfolding budget.  ExactBigStep.applyList reuses semantic fuel for
+  ;; every field application.  At the unfolding frontier we still compile the
+  ;; next application, retaining a real error/semantic timeout; only a
+  ;; successful continuation becomes conservatively unresolved.
+  (define (symbolic-apply-value-list semantic-fuel unfold-fuel function values)
+    (let ((nil-branch
+           (cons (smt-is-ctor "VNil" values)
+                 (successful-outcomes function))))
+      (if (= unfold-fuel 0)
+          (let ((cons-branch
+                 (cons
+                  (smt-not (smt-is-ctor "VNil" values))
                   (bind-outcomes
                    (symbolic-apply
-                    next function
+                    semantic-fuel function
+                    (sym-value-dynamic (smt-app "vhead" (list values))))
+                   (lambda (ignored) timeout-outcomes)))))
+            (branch-outcomes (list nil-branch cons-branch) '()))
+          (let ((cons-branch
+                 (cons
+                  (smt-not (smt-is-ctor "VNil" values))
+                  (bind-outcomes
+                   (symbolic-apply
+                    semantic-fuel function
                     (sym-value-dynamic (smt-app "vhead" (list values))))
                    (lambda (next-function)
                      (symbolic-apply-value-list
-                      next next-function (smt-app "vtail" (list values)))))))
-           '()))))
+                      semantic-fuel (- unfold-fuel 1) next-function
+                      (smt-app "vtail" (list values))))))))
+            (branch-outcomes (list nil-branch cons-branch) '())))))
 
   ;;; ---- Case evaluation -------------------------------------------------
 
@@ -877,7 +891,7 @@
                  (symbolic-evaluate fuel environment (cdr entry))
                  (lambda (alternative)
                    (symbolic-apply-value-list
-                    fuel alternative
+                    fuel fuel alternative
                     (smt-app "vConstrFields" (list value)))))))
              enumerated))
            (constructor-error

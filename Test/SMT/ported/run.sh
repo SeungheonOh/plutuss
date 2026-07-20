@@ -19,6 +19,7 @@ tests=(
   Test/SMT/ported/query-assertions-z3.ss
   Test/SMT/ported/solver-strict.ss
   Test/SMT/ported/solver-api-order.ss
+  Test/SMT/ported/general-observations-z3.ss
   Test/SMT/ported/ground-builtins-z3.ss
   Test/SMT/ported/symbolic-builtins-z3.ss
 )

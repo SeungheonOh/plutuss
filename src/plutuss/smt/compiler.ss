@@ -19,7 +19,8 @@
    symbolic-declaration-value symbolic-declaration-assumptions
    symbolic-declaration-with-assumptions
    ;; result expectations and UPLC assertions
-   expectation-succeeds expectation-error expectation-bool expectation-int
+   expectation-succeeds expectation-error
+   expectation-bool expectation-int expectation-kind expectation-not-kind
    assertion-expecting assertion-succeeds assertion-returns-bool
    assertion-returns-int assertion-errors assertion-applied-with
    assertion-applied assertion-result-satisfies

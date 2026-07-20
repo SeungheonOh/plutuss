@@ -11,7 +11,7 @@ The public workflow is:
 UPLC DSL term + symbolic declarations + UPLC assertions/query plan
     -> named/de Bruijn normalization
     -> checked symbolic evaluation
-    -> guarded success/error/timeout outcomes
+    -> guarded success/error/unresolved outcomes
     -> observable-result condition
     -> structural SMT command tree
     -> demand-selected structural prelude
@@ -75,18 +75,26 @@ The generated SMT query is existential over the symbolic declarations.
   compilation rejected the input, the Z3 process failed, or the strict output
   parser rejected Z3's response.
 
-To establish a universal property, compile its counterexample. For example,
-ask whether there exists an input for which a validator returns `#f` or errors;
-`unsat` then rules out that modeled counterexample. Merely asking whether the
+The necessary query pattern for a universal property is to compile its
+counterexample and independently rule out the conservative unresolved
+condition. Those two UNSAT answers are not, by themselves, a universal CEK
+theorem: the proof consumer must also have (1) production symbolic-outcome
+coverage/path totality for every admitted model and (2) a representation theorem
+from every concrete CEK input in its claimed domain to an admissible SMT model.
+The refinement layer exposes both as mandatory proof gates. The second theorem
+is now proved for the exact primitive/symVal declaration family used by the
+refinement API; the first remains fail-closed. Merely asking whether the
 validator can return `#t` and receiving `sat` proves only existence.
 
-Fuel bounds symbolic CEK evaluation. A branch that exhausts fuel is a timeout,
-not a success and not a runtime error. None of the public result expectations
-accepts a timeout. Consequently, insufficient fuel can make an otherwise
-reachable observation absent from a query. Increase fuel when the program or
-its predicates recurse more deeply.
+Fuel bounds symbolic evaluation, but the compiler's legacy `timeout` outcome
+tag is broader than exact CEK fuel exhaustion: it also represents deliberately
+unsupported operations and conservative structural unfolding frontiers. It is
+therefore not a public result expectation. The refinement backend reaches it
+through a separate internal diagnostic compile path; a satisfying unresolved
+condition is inconclusive and never a CEK result theorem.
 
-The modeled observation is the terminal CEK value/error/timeout outcome.
+The modeled terminal observations are successful CEK values and CEK runtime
+error. Unresolved symbolic execution is a separate compiler status.
 Execution-budget counters and the `trace` log stream are not query results;
 `trace` still enforces its String argument and preserves the returned value.
 
@@ -271,18 +279,27 @@ An expectation describes the observable CEK result asserted by the SMT query:
 | Value/constructor | Accepted outcome |
 | --- | --- |
 | `expectation-succeeds` | Successful evaluation to any value, including a closure or non-Boolean constant. |
-| `expectation-error` | A CEK runtime error. A timeout does not match. |
+| `expectation-error` | A CEK runtime error. Unresolved execution does not match. |
 | `(expectation-bool expected)` | Successful evaluation to exactly Boolean `expected`. Non-Booleans fail the observation. |
 | `(expectation-int expected)` | Successful evaluation to exactly the mathematical integer `expected`. Non-integers fail the observation. |
+| `(expectation-kind kind)` | Successful recursively first-order value of the exact supported kind. |
+| `(expectation-not-kind kind)` | Successful literal complement of that positive kind, including higher-order values. |
 
-The primitive expectation set is intentionally small. It is not a restriction
-on the values a query can inspect. Apply an ordinary UPLC consumer or predicate
-to the result to check ByteStrings, Data, lists, constructors, or any other
-supported observable behavior; see “Source-rooted query plans” below.
+Supported kind names are `integer`, `bool`, `bytestring`, `string`, `unit`,
+`data`, `list`, `data-list`, `pair-data-list`, `pair`, `pair-data`, `array`,
+`constructor`, and `any`. Here `any` means every recursively encodable `Val`,
+not an arbitrary closure/delay/partial builtin. That universe includes direct
+G1/G2/ML carrier constants even though crypto operations are unsupported and no
+crypto-specific observation kind is exposed.
+
+Apply an ordinary UPLC consumer or predicate when the desired property is more
+specific than these observations; see “Source-rooted query plans” below.
 
 `expectation-error` refers only to program evaluation. Compiler rejection, Z3
-errors, and Z3 timeouts are represented by Scheme `#f`, while a symbolic CEK
-fuel timeout matches none of the four expectations.
+errors, and Z3 process timeouts are represented by Scheme `#f`. There is no
+aggregate expectation that conflates Bool false, a non-Boolean value, runtime
+error, and unresolved compilation. Select the exact CEK observation intended;
+the refinement backend checks its unresolved frontier separately.
 
 ## UPLC assertions
 
@@ -591,10 +608,9 @@ For a bounded core set, configure it before solving, for example:
 
 Do not construct this command from untrusted input.
 
-When importing the convenience aggregate `(plutuss)`, the current compiler's
-parameter is exported as `smt-z3-command`; the unprefixed `z3-command` there
-belongs to the legacy SMT stack. Direct `(plutuss smt compiler)` imports use
-the unprefixed name shown above.
+The convenience aggregate `(plutuss)` exports this same `z3-command` binding.
+The older `(plutuss smt)` / `(plutuss compile)` stack is intentionally absent
+from the aggregate and requires an explicit legacy-library import.
 
 The process wrapper reports the child command's exit status on a dedicated
 pipe after the solver reaches EOF. Solver stderr is merged into the transcript,
@@ -786,7 +802,7 @@ reduce top-level assertion overhead; declaration assumptions remain explicit.
 At application, force, and case join points, outcomes with the same
 first-order representation are merged into guarded `ite` values. Integer,
 Boolean, unit, ByteString, string, Data, supported list forms, arrays, and
-dynamic `Val` outcomes can be compacted. Error paths and timeout paths are each
+dynamic `Val` outcomes can be compacted. Error paths and unresolved-tag paths are each
 merged into one disjunction.
 
 Closures, delays, partial builtins, source-level pairs, and constructors remain

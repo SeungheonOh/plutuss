@@ -1,6 +1,6 @@
 (import (chezscheme) (plutuss))
 
-(smt-z3-command "taskset -c 0-7 z3 -T:30 -smt2 -in")
+(z3-command "taskset -c 0-7 z3 -T:30 -smt2 -in")
 
 (define compiled
   (smt-compile-int-equal

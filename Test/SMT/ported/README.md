@@ -24,8 +24,9 @@ renderer or strict process boundary.
 | `query-assertions-z3.ss` | `UplcAssertions.lean`, `UplcAssertionsZ3.lean` | General success/value/error observations, timeout separation, assertion-only and target bundles, source-rooted apply/consume plans, result predicates, named DSL parameter assertions, and cyclic target rejection. |
 | `solver-strict.ss` | `SolverBoundary.lean`, `SolverStrategy.lean` | Real SAT/UNSAT, nonzero exit, diagnostics, multiple statuses, UNKNOWN, missing/multiple/error models, balanced model scanning, opaque-artifact enforcement, and 256-child process-status stress. |
 | `solver-api-order.ss` | adversarial facade review | Compiler/solver reverse import order, named-query normalization, and the explicit checked-only solve boundary. |
+| `general-observations-z3.ss` | `ResultKinds.lean` and conservative unresolved-frontier review | Positive/literal-complement observations for every first-order result kind, higher-order and nested-higher-order rejection, explicit unresolved behavior distinct from CEK error, aggregate exclusion of the legacy timeout compiler, and CEK-error preservation at a dynamic constructor-field unfolding frontier. |
 
-The current ported suite contains 1,907 assertions. Ground and symbolic builtin tests
+The current ported suite contains 1,954 assertions. Ground and symbolic builtin tests
 pin all 65 supported builtins independently; the latter cannot pass by taking
 the closed static fast path because the replaced literal survives as a named
 SMT declaration in every rendered query.

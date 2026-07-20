@@ -14,6 +14,8 @@
    compile-assertions-satisfiable-checked
    compile-assertion-queries-checked
    compile-uplc-query-checked compile-uplc-query-queries-checked
+   compile-uplc-query-unresolved-diagnostic
+   compile-uplc-query-unresolved-queries-diagnostic
    compile-asserted-term-checked compile-asserted-term-queries-checked
    compile-result-program-checked compile-result-satisfies-checked
    compile-result-program-with-assertions-checked
@@ -35,6 +37,8 @@
   ;; caller-accessible command vector.
   (define-record-type
     (compiled-smt-query make-compiled-smt-query compiled-smt-query?)
+    (sealed #t)
+    (opaque #t)
     (fields
      (immutable script compiled-query-internal-script)
      (immutable smtlib compiled-query-internal-smtlib)
@@ -43,6 +47,8 @@
   (define-record-type
     (compiled-assertion-queries make-compiled-assertion-queries
                                 compiled-assertion-queries?)
+    (sealed #t)
+    (opaque #t)
     (fields
      (immutable satisfiability compiled-assertion-satisfiability)
      (immutable target compiled-assertion-target)))
@@ -194,6 +200,51 @@
              (uplc-query-expectation query) fuel declarations
              (asserted-term-assertions (uplc-query-source query))
              (uplc-query-target query))))))
+
+  ;; These two entry points are intentionally not re-exported by the public
+  ;; `(plutuss smt compiler)` facade.  Their SAT result means a conservative
+  ;; symbolic frontier, not a CEK evaluation result.  The refinement backend
+  ;; uses them only to force an `inconclusive` status.
+  (define (compile-uplc-query-unresolved-diagnostic fuel declarations query)
+    (attempt
+     (lambda ()
+       (and (uplc-query? query)
+            (exact-nonnegative-integer? fuel)
+            (input-with-assertions-accepted?
+             declarations
+             (asserted-term-assertions (uplc-query-source query))
+             (uplc-query-target query))
+            (seal-output
+             declarations
+             (script-for-unresolved-with-assertions
+              fuel declarations
+              (asserted-term-assertions (uplc-query-source query))
+              (uplc-query-target query)))))))
+
+  (define (compile-uplc-query-unresolved-queries-diagnostic
+           fuel declarations query)
+    (attempt
+     (lambda ()
+       (and (uplc-query? query)
+            (exact-nonnegative-integer? fuel)
+            (input-with-assertions-accepted?
+             declarations
+             (asserted-term-assertions (uplc-query-source query))
+             (uplc-query-target query))
+            (let* ((scripts
+                    (scripts-for-unresolved-with-assertions
+                     fuel declarations
+                     (asserted-term-assertions (uplc-query-source query))
+                     (uplc-query-target query)))
+                   (satisfiability
+                    (seal-output
+                     declarations (assertion-query-satisfiability scripts)))
+                   (target
+                    (seal-output declarations
+                                 (assertion-query-target scripts))))
+              (and satisfiability target
+                   (make-compiled-assertion-queries
+                    satisfiability target)))))))
 
   (define (compile-asserted-term-checked expectation fuel declarations source)
     (attempt

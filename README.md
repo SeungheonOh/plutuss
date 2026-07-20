@@ -121,12 +121,12 @@ See [docs/SMT_COMPILER.md](docs/SMT_COMPILER.md) for the complete API,
 architecture, Flat-versus-text constant boundary, supported builtins,
 optimizations, examples, and porting guide.
 
-## Legacy symbolic execution and refinement layer
+## Legacy symbolic compiler
 
 The APIs below describe the repository's older `(plutuss compile)` /
-`(plutuss smt)` stack, which the existing refinement layer still uses. They are
-kept for compatibility and are separate from the current checked compiler
-above.
+`(plutuss smt)` stack. They remain separate from the current checked compiler.
+The refinement checker does not import or trust this legacy stack, and the
+convenience `(plutuss)` aggregate does not re-export it.
 
 `(plutuss compile)` is a **denotational compiler** from UPLC to SMT-LIB, and
 `(plutuss smt)` is its target. Together they let you *prove* facts about a
@@ -248,250 +248,103 @@ chez --script tools/z3.ss --smt2 query.smt2  # run z3 on a raw SMT-LIB file
 chez --script tools/test-smt-normalize.ss  # query-normalizer regression checks
 ```
 
-## UPLC-predicate refinement checks
+## Refinement verification
 
-`(plutuss refine)` layers a small refinement checker on top of the symbolic
-compiler. Refinement predicates are themselves UPLC terms: a predicate holds
-only when symbolic UPLC evaluation succeeds with `Bool true`. Returning
-`false`, erroring, timing out, or returning a non-Boolean value is treated as a
-refinement violation.
+`(plutuss refine)` is a new exact-inlining refinement checker built only on the
+current checked SMT compiler. It has no compatibility layer for the removed
+`define-upred`, old `define/refined` declaration shape, global predicate
+registry, summary markers, or raw SMT escape hatches.
 
-The checker is FFI-free and uses the symbolic compiler's guarded outcomes
-directly:
+The replacement frontend and obligation engine are implemented. Lean now proves
+CEK-input-to-SMT representability for the exact declaration family emitted by
+this API. Universal success still fails closed until production symbolic
+outcome coverage is proved: an otherwise discharged contract reports
+`inconclusive` with that `proof-unavailable` soundness gate. Genuine SAT/CEK
+counterexamples remain reportable. There is no switch to bypass the remaining
+gate; see the implementation plan below.
+
+Import the ordinary DSL alongside the refinement facade. Function bodies,
+predicate bodies, clause arguments, refined calls, and non-refinement programs
+all use the same `uplc` syntax and the same AST:
 
 ```scheme
-(import (plutuss refine))
+(import (plutuss dsl)
+        (plutuss refine)
+        (plutuss smt compiler))
 
-(define-upred notZero
-  ((x integer))
-  [[[(force (builtin ifThenElse))
-     [[(builtin equalsInteger) x] (con integer 0)]]
-    (con bool #f)]
-   (con bool #t)])
+(define-refinement (non-negative? (x integer))
+  (force
+   [[[(force (builtin ifThenElse))
+      [(builtin lessThanInteger) x (con integer 0)]]
+     (delay (con bool #f))]
+    (delay (con bool #t))]))
 
-(define/refined safeDiv
-  ((x integer)
-   (y integer #:where (notZero y)))
-  #:returns (r integer)
-  [[(builtin divideInteger) x] y])
+(define-refinement (same? (x integer) (y integer))
+  [(builtin equalsInteger) x y])
 
-(define result (verify/refine safeDiv))
+(define/refined (identity (x integer))
+  #:requires ((non-negative? x))
+  #:returns (result integer)
+  #:ensures ((same? result x))
+  #:total
+  x)
+
+(define result (verify-refined identity))
 (display-refinement-report result)
 ```
 
-For each refined function, z3 checks that the input predicates are satisfiable,
-the body cannot error or run out of fuel under those predicates, the result has
-the declared first-order type, and every return predicate holds. Because
-predicates are UPLC, constructor predicates compose with normal symbolic
-branching:
+A refinement predicate holds only when ordinary UPLC evaluation succeeds with
+exactly `Bool true`. False, runtime error, insufficient symbolic discharge,
+and successful non-Boolean values do not satisfy a clause. Before a predicate
+can become an assumption, the checker independently verifies that it is total
+and Boolean on its declared first-order argument kinds. Every use site also
+checks the complete predicate application—not merely its arguments—at the
+actual clause fuel.
+
+The total-function verifier checks domain non-vacuity, body error and fuel
+frontiers, exact successful-result kind, and every relational postcondition.
+`#:may-error` is supported when `#:ensures` is empty: errors are permitted, but
+fuel frontiers and wrong successful-result kinds still fail. Relational
+postconditions on `#:may-error` are rejected until the standalone checked
+compiler has a proved success-gated consumer endpoint. `#:errors-when` checks
+both sides of a total Boolean error-domain predicate; the true side must have
+no successful result and the false side must not error. An empty error domain
+is valid.
+
+Use `#:fuel n` after an explicit `#:total`, `#:may-error`, or
+`#:errors-when (...)` clause to capture a reproducible per-definition symbolic
+budget.
+
+`refined-call` always means exact ordinary UPLC application:
 
 ```scheme
-(define-upred isJust
-  ((m anyV))
-  (case m
-    (con bool #f)
-    (lam v (con bool #t))))
-
-(define/refined fromJust
-  ((m anyV #:where (isJust m)))
-  #:returns (v anyV)
-  (case m
-    (error)
-    (lam v v)))
+(define/refined (identity-twice (x integer))
+  #:requires ((non-negative? x))
+  #:returns (result integer)
+  #:ensures ((same? result x))
+  #:total
+  (refined-call identity (refined-call identity x)))
 ```
 
-Predicates may call other registered predicates, including themselves. Calls are
-resolved when the predicate is evaluated, so forward and mutually recursive
-definitions work as long as every predicate has been registered before
-verification. Recursive evaluation is bounded by predicate fuel; exhausting the
-bound produces the usual predicate timeout violation. `#:fuel` sets a bound for
-an individual predicate.
+There is deliberately no call mode. Contract summaries and structural
+induction require a separate certificate-composition design and are not
+silently approximated by the shipped API.
 
-For example, `sorted` recursively checks both ordering and the otherwise-erased
-element kind of a builtin constant list:
+Descriptors and verification results are sealed immutable records, and only
+the verifier owns result constructors. Checked SMT artifacts are also sealed
+and opaque, so record reflection cannot recover
+and mutate the solver text after validation. `refined-function-term` and
+`refined-apply` return ordinary UPLC for deployment through the normal DSL/CEK
+path.
 
-```scheme
-(define-upred sorted
-  ((xs list))
-  #:fuel 160
-  (case xs
-    (lam x
-      (lam rest
-        (case rest
-          (lam y
-            (lam ignored-tail
-              (force
-               [[[(force (builtin ifThenElse))
-                  [(builtin lessThanEqualsInteger) x y]]
-                 (delay (sorted rest))]
-                (delay (con bool #f))])))
-          [(builtin equalsInteger) x x])))
-    (con bool #t)))
-
-(define/refined keep-sorted
-  ((xs list #:where (sorted xs)))
-  #:returns (r list #:where (sorted r))
-  xs)
-```
-
-Predicate arguments and UPLC lambda binders shadow registered predicate names,
-and predicate calls must be fully applied.
-
-Without `#:decreases`, recursive predicates retain the fueled semantics above:
-they are useful for bounded checks, but proof cost grows with the amount of
-unrolling. For a structural theorem, identify the list argument that strictly
-decreases:
-
-```scheme
-(define-upred integerList
-  ((xs list))
-  #:decreases xs
-  (case xs
-    (lam head
-      (lam tail
-        (force
-         [[[(force (builtin ifThenElse))
-            [(builtin equalsInteger) head head]]
-           (delay (integerList tail))]
-          (delay (con bool #f))])))
-    (con bool #t)))
-```
-
-Structural proof mode unfolds the current constructor once and represents the
-predicate on an unknown tail as a compact SMT Boolean atom. It reduces any
-constructor prefix built by the function, then stops at the first symbolic
-tail. This makes the proof obligation depend on the function body rather than
-the input length.
-
-Recursive refined functions use the matching `define/refined-rec` and `recur`
-forms:
-
-```scheme
-(define/refined-rec sort
-  ((xs list #:where (integerList xs)))
-  #:decreases xs
-  #:returns (result list #:where (sorted result))
-  (case xs
-    (lam head
-      (lam tail
-        (refined-call #:summary insert head (recur tail))))
-    (con (list integer) ())))
-```
-
-`recur` is accepted only when its declared decreasing argument is a tail bound
-by a `case` on the original list (or a nested tail). The verifier checks one
-body layer under the induction hypothesis supplied by the recursive summary;
-a same-size recursive call is rejected before SMT solving. The generated UPLC
-term remains an ordinary call-by-value fixed point for execution.
-
-The current structural checker is intentionally narrow: the measure must be a
-builtin constant-list argument, recursive calls must use syntactically tracked
-tails, and structural predicate helpers must form an acyclic dependency graph
-(self recursion is allowed). Arbitrary measures and mutually recursive
-structural predicate groups need a stronger termination checker.
-
-`example-refinement-sort.ss` remains the fueled, length-at-most-two example.
-`example-refinement-sort-unbounded.ss` proves insertion sort total and sorted
-for every finite integer list, then executes the generated UPLC on lists through
-length 50. On the reference development machine the entire proof and runtime
-regression complete in under a second and stay below 100 MB RSS.
-
-Refined functions compose with `refined-call`. Calls inline the callee's exact
-UPLC body by default, so the caller can use every relationship exposed by the
-implementation:
-
-```scheme
-(define/refined composed
-  ((x integer #:where (notZero x)))
-  #:returns (r integer)
-  (refined-call safeDiv x (con integer 1)))
-```
-
-Summary mode can be selected explicitly when modular verification is preferred.
-It proves the callee once, checks its argument types and input predicates at the
-guarded call site, and constrains a fresh result with the callee's declared return
-type and predicates:
-
-```scheme
-(refined-call safeDiv x y)             ; exact UPLC body, the default
-(refined-call #:inline safeDiv x y)    ; exact UPLC body explicitly
-(refined-call #:summary safeDiv x y)   ; summarized contract
-```
-
-Inline calls expose implementation-specific relationships and increase symbolic
-expansion. They do not create a callee verification dependency; the inlined body
-is checked directly as part of the caller.
-
-Calls written with a fully applied `refined-function-term` remain compatible and
-are summarized as well. The term itself is still executable UPLC outside the
-verifier. Callee verification is a dependency of the caller, so a false or
-unverified callee contract cannot be used as an assumption.
-
-Return predicates may relate the result to input arguments. This is required
-for modular Boolean checkers whose `true` branch establishes a fact used later:
-
-```scheme
-(define-upred positiveWhenTrue
-  ((ok bool) (x integer))
-  (case ok
-    (con bool #t)
-    [(builtin lessThanInteger) (con integer 0) x]))
-
-(define/refined is-positive
-  ((x integer))
-  #:returns (ok bool #:where (positiveWhenTrue ok x))
-  [(builtin lessThanInteger) (con integer 0) x])
-```
-
-Partial functions can be specified explicitly. `#:may-fail` allows UPLC `error`
-paths while still checking every successful return:
-
-```scheme
-(define/refined divide-may-fail
-  ((x integer) (y integer))
-  #:returns (q integer)
-  #:may-fail
-  [(builtin divideInteger) x y])
-```
-
-`#:fails-when` is stronger: the function must fail when the UPLC predicate is
-true, and, unless `#:may-fail` is also present, the verifier still proves there
-are no error paths outside the listed failure conditions:
-
-```scheme
-(define-upred isZero
-  ((x integer))
-  [(builtin equalsInteger) x (con integer 0)])
-
-(define/refined divide-must-fail-on-zero
-  ((x integer) (y integer))
-  #:returns (q integer)
-  #:fails-when (isZero y)
-  [(builtin divideInteger) x y])
-```
-
-Run the self-checking refinement examples with:
+See [docs/REFINEMENT_TYPES.md](docs/REFINEMENT_TYPES.md) for the complete
+semantic contract, implementation plan, obligation matrix, limitations, and
+test strategy. Run the executable example and dedicated tests with:
 
 ```sh
 chez --script example-refinement.ss
-chez --script example-refinement.ss --verbose
-chez --script example-refinement-usecases.ss
-chez --script example-refinement-usecases.ss --verbose
-chez --script example-refinement-complex-predicates.ss
-chez --script example-refinement-complex-predicates.ss --verbose
-chez --script example-refinement-branching.ss
-chez --script example-refinement-branching.ss --verbose
-chez --script example-refinement-direct-calls.ss
-chez --script example-refinement-recursive-predicates.ss
-chez --script example-refinement-sort.ss
-chez --script example-refinement-sort-unbounded.ss
-chez --script example-refinement-contract.ss
-chez --script example-refinement-contract.ss --verbose
+Test/Refine/run.sh
 ```
-
-Refinement declarations use the same `uplc` and `define-uplc-syntax` expansion
-system as `(plutuss dsl)`. The shared syntax layer emits symbolic builtin names,
-so refinement-only programs remain FFI-free and run anywhere z3 is installed.
 
 ## Flat (binary) codec
 

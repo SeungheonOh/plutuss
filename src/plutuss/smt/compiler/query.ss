@@ -6,11 +6,12 @@
 (library (plutuss smt compiler query)
   (export
    ;; observable result expectations
-   expectation-succeeds expectation-error expectation-bool expectation-int
+   expectation-succeeds expectation-error
+   expectation-bool expectation-int expectation-kind expectation-not-kind
    uplc-expectation? expectation-tag expectation-value
    expectation-condition ok-condition ok-bool-true-condition
    ok-bool-equal-condition ok-int-equal-condition error-condition
-   timeout-condition
+   unresolved-condition kind-condition
    ;; independently fueled source assertions
    make-uplc-assertion uplc-assertion? uplc-assertion-fuel
    uplc-assertion-term uplc-assertion-expectation
@@ -49,6 +50,8 @@
    script-with-full-prelude script-with-simplified
    script-for-assertions-satisfiable script-for
    script-for-with-assertions scripts-for-with-assertions
+   script-for-unresolved-with-assertions
+   scripts-for-unresolved-with-assertions
    make-assertion-query-scripts assertion-query-scripts?
    assertion-query-satisfiability assertion-query-target)
   (import (chezscheme)
@@ -62,6 +65,9 @@
 
   (define expectation-succeeds (immutable-vector 'succeeds))
   (define expectation-error (immutable-vector 'error))
+  (define observable-kinds
+    '(integer bool bytestring string unit data list data-list pair-data-list
+      pair pair-data array constructor any))
   (define (exact-integer? value)
     (and (integer? value) (exact? value)))
   (define (expectation-bool expected)
@@ -73,18 +79,34 @@
       (assertion-violation 'expectation-int
                            "expected an exact integer" expected))
     (immutable-vector 'int-eq expected))
+  (define (checked-observable-kind kind who)
+    (unless (and (symbol? kind) (memq kind observable-kinds))
+      (assertion-violation who "unknown observable CEK kind" kind))
+    kind)
+  (define (expectation-kind kind)
+    (immutable-vector 'kind
+                      (checked-observable-kind kind 'expectation-kind)))
+  (define (expectation-not-kind kind)
+    (immutable-vector 'not-kind
+                      (checked-observable-kind kind 'expectation-not-kind)))
 
   (define (uplc-expectation? expectation)
     (and (vector? expectation)
          (> (vector-length expectation) 0)
          (case (vector-ref expectation 0)
-           ((succeeds error) (= (vector-length expectation) 1))
+           ((succeeds error)
+            (= (vector-length expectation) 1))
            ((bool-eq)
             (and (= (vector-length expectation) 2)
                  (boolean? (vector-ref expectation 1))))
            ((int-eq)
             (and (= (vector-length expectation) 2)
                  (exact-integer? (vector-ref expectation 1))))
+           ((kind not-kind)
+            (and (= (vector-length expectation) 2)
+                 (symbol? (vector-ref expectation 1))
+                 (memq (vector-ref expectation 1) observable-kinds)
+                 #t))
            (else #f))))
 
   (define (expectation-tag expectation)
@@ -160,11 +182,67 @@
         (and (eq? (outcome-tag outcome) 'error) (outcome-path outcome)))
       outcomes)))
 
-  (define (timeout-condition outcomes)
+  (define (unresolved-condition outcomes)
     (smt-any
      (filter-map
       (lambda (outcome)
         (and (eq? (outcome-tag outcome) 'timeout) (outcome-path outcome)))
+      outcomes)))
+
+  (define (constructor-value-guard value)
+    (case (sym-value-tag value)
+      ((constructor) smt-true)
+      ((dynamic)
+       ;; Match Lean's `SExpr.isCtor "VConstr"`: SMT-LIB datatype testers
+       ;; use the indexed `(_ is VConstr)` head, not an undeclared
+       ;; `is-VConstr` function symbol.
+       (smt-is-ctor "VConstr" (vector-ref value 1)))
+      (else smt-false)))
+
+  (define (first-order-value-guard value)
+    (if (encode-symbolic-value value) smt-true smt-false))
+
+  (define (value-kind-guard value kind)
+    (case kind
+      ((integer) (projection-guard (project-integer value)))
+      ((bool) (projection-guard (project-bool value)))
+      ((bytestring) (projection-guard (project-bytes value)))
+      ((string) (projection-guard (project-string value)))
+      ((unit) (unit-value-guard value))
+      ((data) (projection-guard (project-data value)))
+      ((list) (projection-guard (project-constant-list value)))
+      ((data-list) (projection-guard (project-data-list value)))
+      ((pair-data-list) (projection-guard (project-pair-data-list value)))
+      ((pair) (projection-guard (project-pair value)))
+      ((pair-data) (projection-guard (project-pair-data value)))
+      ((array) (projection-guard (project-array value)))
+      ((constructor) (constructor-value-guard value))
+      ((any) (first-order-value-guard value))
+      (else
+       (assertion-violation 'value-kind-guard
+                            "unknown observable CEK kind" kind))))
+
+  (define (kind-condition outcomes kind expected?)
+    (checked-observable-kind kind 'kind-condition)
+    (smt-any
+     (filter-map
+      (lambda (outcome)
+        (and
+         (eq? (outcome-tag outcome) 'ok)
+         (smt-all
+          (list
+           (outcome-path outcome)
+           (let* ((value (outcome-value outcome))
+                  ;; Public kinds classify recursively encodable first-order
+                  ;; CEK values, not just an outer constructor tag.  Thus a
+                  ;; constructor or pair containing a closure does not match.
+                  (guard
+                   (smt-and
+                    (first-order-value-guard value)
+                    (value-kind-guard value kind))))
+             ;; The negative form is the genuine complement over all
+             ;; successful values, including higher-order results.
+             (if expected? guard (smt-not guard)))))))
       outcomes)))
 
   (define (expectation-condition expectation outcomes)
@@ -175,7 +253,10 @@
       ((int-eq)
        (ok-int-equal-condition outcomes
                                (smt-int (expectation-value expectation))))
-      ((error) (error-condition outcomes))))
+      ((error) (error-condition outcomes))
+      ((kind) (kind-condition outcomes (expectation-value expectation) #t))
+      ((not-kind)
+       (kind-condition outcomes (expectation-value expectation) #f))))
 
   ;;; ---- UPLC assertions -------------------------------------------------
 
@@ -544,6 +625,21 @@
         (uplc-assertion-conditions declarations assertions)
         (list (expectation-condition expectation target-outcomes))))))
 
+  ;; Internal fail-closed diagnostic, deliberately outside
+  ;; `uplc-expectation?`.  A satisfying condition means only that symbolic
+  ;; compilation did not resolve a path; it is never exposed as a CEK result
+  ;; observation or accepted inside a source UPLC assertion.
+  (define (script-for-unresolved-with-assertions fuel declarations assertions
+                                                 term)
+    (let ((target-outcomes
+           (symbolic-evaluate
+            fuel (declarations->environment declarations) term)))
+      (script-with
+       declarations
+       (append
+        (uplc-assertion-conditions declarations assertions)
+        (list (unresolved-condition target-outcomes))))))
+
   (define-record-type
     (assertion-query-scripts make-assertion-query-scripts
                              assertion-query-scripts?)
@@ -565,4 +661,18 @@
         (append assertion-conditions
                 (list (expectation-condition
                        expectation target-outcomes)))))))
+
+  (define (scripts-for-unresolved-with-assertions fuel declarations assertions
+                                                  term)
+    (let ((assertion-conditions
+           (uplc-assertion-conditions declarations assertions))
+          (target-outcomes
+           (symbolic-evaluate
+            fuel (declarations->environment declarations) term)))
+      (make-assertion-query-scripts
+       (script-with declarations assertion-conditions)
+       (script-with
+        declarations
+        (append assertion-conditions
+                (list (unresolved-condition target-outcomes)))))))
 )

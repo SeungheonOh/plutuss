@@ -246,6 +246,25 @@
              (compiled-query-smtlib sealed-query) sealed-before)
 (expect-compiled-status 'sealed-query-still-sat 'sat sealed-query)
 
+;; Reflection must not recover private mutable solver text from the checked
+;; capability.  Opaque records make `record-rtd` itself unavailable outside
+;; the defining library; sealed prevents any derived record from extending the
+;; authority if an RTD is ever intentionally exposed later.
+(check-true
+ 'checked-query-record-is-opaque
+ (guard (condition (else #t))
+   (record-rtd sealed-query)
+   #f))
+
+(define sealed-bundle
+  (compile-assertion-queries-checked
+   (expectation-bool #t) 20 '() '() (uplc-bool #t)))
+(check-true
+ 'checked-query-bundle-record-is-opaque
+ (guard (condition (else #t))
+   (record-rtd sealed-bundle)
+   #f))
+
 ;;; The artifact also snapshots caller-owned literal payloads before checking
 ;;; and rendering.  Mutating a source bytevector after compilation must not
 ;;; alter either the solver authority or the structural inspection copy.
