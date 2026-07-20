@@ -23,7 +23,7 @@
    const->sexpr data->sexpr const-literal sym-lookup
    builtin-name builtin-spec expected-args
    ;; evaluator
-   make-assumption-call assumption-call?
+   make-assumption-call assumption-call? current-assumption-fuel
    sym-eval eval-sym sym-apply apply-sym sym-force force-sym sym-case case-sym
    eval-builtin-sym
    ;; inputs and top-level driver
@@ -102,7 +102,13 @@
     (append-map
      (lambda (o)
        (case (outcome-tag o)
-         ((ok)      (map (lambda (o2) (guard-out (outcome-pc o) o2)) (k (outcome-val o))))
+         ((ok)
+          ;; Mirrors Lean's proved bindOk optimization: do not build an
+          ;; arbitrarily large continuation beneath a syntactic false path.
+          (if (s-beq (outcome-pc o) (s-bool #f))
+              '()
+              (map (lambda (o2) (guard-out (outcome-pc o) o2))
+                   (k (outcome-val o)))))
          ((error)   (list o))
          ((timeout) (list o))
          (else (error 'bind-out "bad outcome" o))))
@@ -412,6 +418,8 @@
   ;; Assumption calls are compiler-only terms installed by higher-level
   ;; verification systems.  HANDLER receives the evaluated arguments, a fresh
   ;; symbolic result, and a fresh-input allocator, and returns guarded outcomes.
+  ;; RESULT-KIND may be #f when the handler computes its outcomes directly and
+  ;; does not need a fresh result.
   (define (make-assumption-call name result-kind handler args)
     (unless (or (symbol? name) (string? name))
       (error 'make-assumption-call "expected a symbol/string name" name))
@@ -431,6 +439,11 @@
      (lambda (name kind)
        (error 'eval-sym "assumption call evaluated outside uplc-symbolic-compile"
               name kind))))
+
+  ;; Higher-level verification layers may use the remaining evaluator fuel when
+  ;; implementing an assumption-call handler.  Keeping it in a parameter leaves
+  ;; the existing three-argument handler API intact.
+  (define current-assumption-fuel (make-parameter #f))
 
   ;;; ---- evaluator --------------------------------------------------------
   (define (branch-outcomes branches . maybe-extra)
@@ -478,9 +491,12 @@
                (lambda (vals)
                  (if (and (eq? (symv-tag vals) 'constr)
                           (s-beq (vector-ref vals 1) (s-int -1)))
-                     (handler (vector-ref vals 2)
-                              ((current-fresh-input) name result-kind)
-                              (current-fresh-input))
+                     (parameterize ((current-assumption-fuel n))
+                       (handler (vector-ref vals 2)
+                                (if result-kind
+                                    ((current-fresh-input) name result-kind)
+                                    junk)
+                                (current-fresh-input)))
                      err))))
             ((uerror) err)
             (else (error 'eval-sym "bad term" t))))))

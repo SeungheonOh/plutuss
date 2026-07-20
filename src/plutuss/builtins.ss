@@ -35,14 +35,46 @@
           (plutuss base) (plutuss value) (plutuss cbor)
           (plutuss cost) (plutuss state))
 
-  ;; Load the native crypto/BLS libraries before any foreign-procedure is created.
+  ;; Native crypto is optional until a crypto builtin is actually used.  Load
+  ;; the first platform-appropriate shared object that exists; the lazy FFI
+  ;; wrappers below report Chez's ordinary missing-symbol error if an optional
+  ;; dependency is absent when called.  This keeps integer-only UPLC programs
+  ;; runnable without installing the complete crypto toolchain.
+  (define (load-first-shared-object candidates)
+    (exists (lambda (path)
+              (guard (condition (else #f))
+                (load-shared-object path)
+                #t))
+            candidates))
+
+  (define sodium-loaded?
+    (load-first-shared-object
+     '("/opt/homebrew/opt/libsodium/lib/libsodium.dylib"
+       "libsodium.so" "libsodium.so.23")))
+  (define _secp-loaded?
+    (load-first-shared-object
+     '("/opt/homebrew/opt/secp256k1/lib/libsecp256k1.dylib"
+       "libsecp256k1.so")))
+  (define _blst-loaded?
+    (load-first-shared-object
+     '("blst/libblst.dylib" "blst/libblst.so" "libblst.so")))
+
   (define _ffi-init
     (begin
-      (load-shared-object "/opt/homebrew/opt/libsodium/lib/libsodium.dylib")
-      (load-shared-object "/opt/homebrew/opt/secp256k1/lib/libsecp256k1.dylib")
-      (load-shared-object "blst/libblst.dylib")
-      ((foreign-procedure "sodium_init" () int))
+      (when sodium-loaded?
+        ((foreign-procedure "sodium_init" () int)))
       #t))
+
+  (define-syntax define-lazy-foreign-procedure
+    (syntax-rules ()
+      ((_ scheme-name c-name (arg-type ...) result-type)
+       (define scheme-name
+         (let ((procedure #f))
+           (lambda actuals
+             (unless procedure
+               (set! procedure
+                     (foreign-procedure c-name (arg-type ...) result-type)))
+             (apply procedure actuals)))))))
 
   ;;; ---- builtin descriptors ----
   (define-record-type (bdesc make-bdesc bdesc?)
@@ -263,36 +295,39 @@
   ;;; ===========================================================================
   (define mask64 #xFFFFFFFFFFFFFFFF)
   (define mask32 #xFFFFFFFF)
-  (define c-sha256 (foreign-procedure "crypto_hash_sha256" (u8* u8* size_t) int))
-  (define c-generichash (foreign-procedure "crypto_generichash" (u8* size_t u8* size_t void* size_t) int))
-  (define c-ed25519-verify (foreign-procedure "crypto_sign_verify_detached" (u8* u8* size_t u8*) int))
+  (define-lazy-foreign-procedure c-sha256 "crypto_hash_sha256" (u8* u8* size_t) int)
+  (define-lazy-foreign-procedure c-generichash "crypto_generichash" (u8* size_t u8* size_t void* size_t) int)
+  (define-lazy-foreign-procedure c-ed25519-verify "crypto_sign_verify_detached" (u8* u8* size_t u8*) int)
   (define (sha2-256 bv) (let ((out (make-bytevector 32 0))) (c-sha256 out (ffi-ptr bv) (bytevector-length bv)) out))
   (define (blake2b bv outlen) (let ((out (make-bytevector outlen 0))) (c-generichash out outlen (ffi-ptr bv) (bytevector-length bv) 0 0) out))
   (define (ed25519-verify pk msg sig) (fx=? 0 (c-ed25519-verify sig (ffi-ptr msg) (bytevector-length msg) pk)))
-  (define c-ctx-create (foreign-procedure "secp256k1_context_create" (unsigned-int) void*))
-  (define c-ec-pubkey-parse (foreign-procedure "secp256k1_ec_pubkey_parse" (void* u8* u8* size_t) int))
-  (define c-ecdsa-parse-compact (foreign-procedure "secp256k1_ecdsa_signature_parse_compact" (void* u8* u8*) int))
-  (define c-ecdsa-verify (foreign-procedure "secp256k1_ecdsa_verify" (void* u8* u8* u8*) int))
-  (define c-xonly-parse (foreign-procedure "secp256k1_xonly_pubkey_parse" (void* u8* u8*) int))
-  (define c-schnorr-verify (foreign-procedure "secp256k1_schnorrsig_verify" (void* u8* u8* size_t u8*) int))
-  (define secp-ctx (c-ctx-create 1))
+  (define-lazy-foreign-procedure c-ctx-create "secp256k1_context_create" (unsigned-int) void*)
+  (define-lazy-foreign-procedure c-ec-pubkey-parse "secp256k1_ec_pubkey_parse" (void* u8* u8* size_t) int)
+  (define-lazy-foreign-procedure c-ecdsa-parse-compact "secp256k1_ecdsa_signature_parse_compact" (void* u8* u8*) int)
+  (define-lazy-foreign-procedure c-ecdsa-verify "secp256k1_ecdsa_verify" (void* u8* u8* u8*) int)
+  (define-lazy-foreign-procedure c-xonly-parse "secp256k1_xonly_pubkey_parse" (void* u8* u8*) int)
+  (define-lazy-foreign-procedure c-schnorr-verify "secp256k1_schnorrsig_verify" (void* u8* u8* size_t u8*) int)
+  (define secp-ctx #f)
+  (define (get-secp-ctx)
+    (unless secp-ctx (set! secp-ctx (c-ctx-create 1)))
+    secp-ctx)
   (define secp-n  #xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141)
   (define secp-half #x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0)
   (define (be->int bv start len)
     (let loop ((i start) (n 0) (k 0)) (if (fx=? k len) n (loop (fx+ i 1) (+ (* n 256) (bytevector-u8-ref bv i)) (fx+ k 1)))))
   (define (ecdsa-verify pk msg sig)
-    (let ((pkobj (make-bytevector 64 0)))
-      (when (fx=? 0 (c-ec-pubkey-parse secp-ctx pkobj pk 33)) (eval-failure "ecdsa bad pubkey"))
+    (let ((pkobj (make-bytevector 64 0)) (ctx (get-secp-ctx)))
+      (when (fx=? 0 (c-ec-pubkey-parse ctx pkobj pk 33)) (eval-failure "ecdsa bad pubkey"))
       (let ((r (be->int sig 0 32)) (s (be->int sig 32 32)))
         (when (or (= r 0) (>= r secp-n) (= s 0) (>= s secp-n)) (eval-failure "ecdsa r/s range"))
         (if (> s secp-half) #f
             (let ((sigobj (make-bytevector 64 0)))
-              (c-ecdsa-parse-compact secp-ctx sigobj sig)
-              (fx=? 1 (c-ecdsa-verify secp-ctx sigobj msg pkobj)))))))
+              (c-ecdsa-parse-compact ctx sigobj sig)
+              (fx=? 1 (c-ecdsa-verify ctx sigobj msg pkobj)))))))
   (define (schnorr-verify pk msg sig)
-    (let ((xo (make-bytevector 64 0)))
-      (when (fx=? 0 (c-xonly-parse secp-ctx xo pk)) (eval-failure "schnorr bad pubkey"))
-      (fx=? 1 (c-schnorr-verify secp-ctx sig (ffi-ptr msg) (bytevector-length msg) xo))))
+    (let ((xo (make-bytevector 64 0)) (ctx (get-secp-ctx)))
+      (when (fx=? 0 (c-xonly-parse ctx xo pk)) (eval-failure "schnorr bad pubkey"))
+      (fx=? 1 (c-schnorr-verify ctx sig (ffi-ptr msg) (bytevector-length msg) xo))))
   (define keccak-rc
     (vector #x0000000000000001 #x0000000000008082 #x800000000000808A #x8000000080008000
             #x000000000000808B #x0000000080000001 #x8000000080008081 #x8000000000008009
@@ -430,29 +465,29 @@
   (define P1-SIZE 144) (define P1A-SIZE 96)
   (define P2-SIZE 288) (define P2A-SIZE 192)
   (define FP12-SIZE 576)
-  (define c-p1-uncompress (foreign-procedure "blst_p1_uncompress" (u8* u8*) int))
-  (define c-p1-from-affine (foreign-procedure "blst_p1_from_affine" (u8* u8*) void))
-  (define c-p1-in-g1 (foreign-procedure "blst_p1_in_g1" (u8*) int))
-  (define c-p1-compress (foreign-procedure "blst_p1_compress" (u8* u8*) void))
-  (define c-p1-to-affine (foreign-procedure "blst_p1_to_affine" (u8* u8*) void))
-  (define c-p1-is-equal (foreign-procedure "blst_p1_is_equal" (u8* u8*) int))
-  (define c-p1-add (foreign-procedure "blst_p1_add_or_double" (u8* u8* u8*) void))
-  (define c-p1-cneg (foreign-procedure "blst_p1_cneg" (u8* int) void))
-  (define c-p1-mult (foreign-procedure "blst_p1_mult" (u8* u8* u8* size_t) void))
-  (define c-hash-to-g1 (foreign-procedure "blst_hash_to_g1" (u8* u8* size_t u8* size_t void* size_t) void))
-  (define c-p2-uncompress (foreign-procedure "blst_p2_uncompress" (u8* u8*) int))
-  (define c-p2-from-affine (foreign-procedure "blst_p2_from_affine" (u8* u8*) void))
-  (define c-p2-in-g2 (foreign-procedure "blst_p2_in_g2" (u8*) int))
-  (define c-p2-compress (foreign-procedure "blst_p2_compress" (u8* u8*) void))
-  (define c-p2-to-affine (foreign-procedure "blst_p2_to_affine" (u8* u8*) void))
-  (define c-p2-is-equal (foreign-procedure "blst_p2_is_equal" (u8* u8*) int))
-  (define c-p2-add (foreign-procedure "blst_p2_add_or_double" (u8* u8* u8*) void))
-  (define c-p2-cneg (foreign-procedure "blst_p2_cneg" (u8* int) void))
-  (define c-p2-mult (foreign-procedure "blst_p2_mult" (u8* u8* u8* size_t) void))
-  (define c-hash-to-g2 (foreign-procedure "blst_hash_to_g2" (u8* u8* size_t u8* size_t void* size_t) void))
-  (define c-miller-loop (foreign-procedure "blst_miller_loop" (u8* u8* u8*) void))
-  (define c-fp12-mul (foreign-procedure "blst_fp12_mul" (u8* u8* u8*) void))
-  (define c-fp12-finalverify (foreign-procedure "blst_fp12_finalverify" (u8* u8*) int))
+  (define-lazy-foreign-procedure c-p1-uncompress "blst_p1_uncompress" (u8* u8*) int)
+  (define-lazy-foreign-procedure c-p1-from-affine "blst_p1_from_affine" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p1-in-g1 "blst_p1_in_g1" (u8*) int)
+  (define-lazy-foreign-procedure c-p1-compress "blst_p1_compress" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p1-to-affine "blst_p1_to_affine" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p1-is-equal "blst_p1_is_equal" (u8* u8*) int)
+  (define-lazy-foreign-procedure c-p1-add "blst_p1_add_or_double" (u8* u8* u8*) void)
+  (define-lazy-foreign-procedure c-p1-cneg "blst_p1_cneg" (u8* int) void)
+  (define-lazy-foreign-procedure c-p1-mult "blst_p1_mult" (u8* u8* u8* size_t) void)
+  (define-lazy-foreign-procedure c-hash-to-g1 "blst_hash_to_g1" (u8* u8* size_t u8* size_t void* size_t) void)
+  (define-lazy-foreign-procedure c-p2-uncompress "blst_p2_uncompress" (u8* u8*) int)
+  (define-lazy-foreign-procedure c-p2-from-affine "blst_p2_from_affine" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p2-in-g2 "blst_p2_in_g2" (u8*) int)
+  (define-lazy-foreign-procedure c-p2-compress "blst_p2_compress" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p2-to-affine "blst_p2_to_affine" (u8* u8*) void)
+  (define-lazy-foreign-procedure c-p2-is-equal "blst_p2_is_equal" (u8* u8*) int)
+  (define-lazy-foreign-procedure c-p2-add "blst_p2_add_or_double" (u8* u8* u8*) void)
+  (define-lazy-foreign-procedure c-p2-cneg "blst_p2_cneg" (u8* int) void)
+  (define-lazy-foreign-procedure c-p2-mult "blst_p2_mult" (u8* u8* u8* size_t) void)
+  (define-lazy-foreign-procedure c-hash-to-g2 "blst_hash_to_g2" (u8* u8* size_t u8* size_t void* size_t) void)
+  (define-lazy-foreign-procedure c-miller-loop "blst_miller_loop" (u8* u8* u8*) void)
+  (define-lazy-foreign-procedure c-fp12-mul "blst_fp12_mul" (u8* u8* u8*) void)
+  (define-lazy-foreign-procedure c-fp12-finalverify "blst_fp12_finalverify" (u8* u8*) int)
   (define (bls-g1-uncompress-core bv48)
     (and (fx=? (bytevector-length bv48) 48)
          (let ((aff (make-bytevector P1A-SIZE 0)))

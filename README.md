@@ -30,15 +30,20 @@ verbatim from `builtinCostModelE.json`.
 ## Requirements
 
 - [Chez Scheme](https://cisco.github.io/ChezScheme/) 10.x
-- `libsodium`, `openssl@3`, `secp256k1` (Homebrew on macOS) — for SHA-256, BLAKE2b,
-  Ed25519, ECDSA/Schnorr secp256k1
-- `blst` — built locally by `./build-blst.sh` (for BLS12-381)
+- Z3 (for symbolic and refinement checks)
+- `libsodium` and `secp256k1` — only when using SHA-256/BLAKE2b/Ed25519 or
+  ECDSA/Schnorr builtins
+- `blst` — built locally by `./build-blst.sh`, only for BLS12-381 builtins
 
 Crypto strategy: full native FFI to `libsodium` (SHA-256, BLAKE2b, Ed25519),
 `libsecp256k1` (ECDSA + Schnorr), and `blst` (all BLS12-381 G1/G2/pairing ops).
 `keccak-256`, `sha3-256`, and `ripemd-160` are pure-Scheme (no clean library
 exposes Ethereum-padding Keccak or OpenSSL-3-legacy RIPEMD-160 without provider
 juggling).
+
+Native libraries are discovered using common macOS and Linux names and their
+FFI procedures are created lazily. Integer/list-only programs therefore run
+without the optional crypto dependencies.
 
 ## Build & run
 
@@ -102,7 +107,26 @@ Entry points: `(uplc term)`, `(uplc-program (maj min pat) term)`, `(uplc-eval te
 `(uplc-run term)`. Every construct produces an AST alpha-equivalent to the
 string parser's output, so it feeds the same `name->debruijn` + CEK pipeline.
 
-## Symbolic execution: UPLC → SMT (z3-backed verification)
+## Current checked UPLC → SMT compiler
+
+The current refinement-independent compiler is `(plutuss smt compiler)`. It
+ports Moist's present symbolic compiler, uses the existing Plutuss UPLC AST and
+`(plutuss dsl)`, preserves exact recursive constant constructors, supports
+static and symbolic execution for the 65 modeled non-crypto/non-Value
+builtins, emits a structural SMT-LIB command tree, and seals checked queries
+before the strict Z3 boundary. Its fixed prelude and Z3 tactic are Scheme
+S-expressions—not opaque SMT-LIB text.
+
+See [docs/SMT_COMPILER.md](docs/SMT_COMPILER.md) for the complete API,
+architecture, Flat-versus-text constant boundary, supported builtins,
+optimizations, examples, and porting guide.
+
+## Legacy symbolic execution and refinement layer
+
+The APIs below describe the repository's older `(plutuss compile)` /
+`(plutuss smt)` stack, which the existing refinement layer still uses. They are
+kept for compatibility and are separate from the current checked compiler
+above.
 
 `(plutuss compile)` is a **denotational compiler** from UPLC to SMT-LIB, and
 `(plutuss smt)` is its target. Together they let you *prove* facts about a
@@ -170,7 +194,10 @@ script. The goal builders are `goal-returns-bool`/`goal-returns-int`/
 and `goal-indeterminate` (fuel timeout). `z3-check` returns `'sat` (a witness —
 recover the model with `z3-model`/`run-z3`), `'unsat` (no such input), or
 `'unknown`. Scripts mirror Moist: unlabelled assertions, `(check-sat)`, and
-`(get-model)`.
+`(get-model)`. Before rendering, final assertions pass through the Boolean
+normalizer proved against Moist's executable SMT semantics; it removes neutral
+constants, double negations, and Boolean `ite` wrappers without using rewrites
+that would hide an undefined or ill-sorted operand.
 
 **Builtin coverage.** Precise SMT for integer ops (incl. floor/trunc div & mod),
 bytestring ops including slicing, lexicographic comparison and indexing, string
@@ -218,6 +245,7 @@ chez --script example-find.ss              # higher-order recursive `find` over 
 
 chez --script tools/z3.ss --demo           # a few example validators -> z3
 chez --script tools/z3.ss --smt2 query.smt2  # run z3 on a raw SMT-LIB file
+chez --script tools/test-smt-normalize.ss  # query-normalizer regression checks
 ```
 
 ## UPLC-predicate refinement checks
@@ -271,6 +299,102 @@ branching:
     (error)
     (lam v v)))
 ```
+
+Predicates may call other registered predicates, including themselves. Calls are
+resolved when the predicate is evaluated, so forward and mutually recursive
+definitions work as long as every predicate has been registered before
+verification. Recursive evaluation is bounded by predicate fuel; exhausting the
+bound produces the usual predicate timeout violation. `#:fuel` sets a bound for
+an individual predicate.
+
+For example, `sorted` recursively checks both ordering and the otherwise-erased
+element kind of a builtin constant list:
+
+```scheme
+(define-upred sorted
+  ((xs list))
+  #:fuel 160
+  (case xs
+    (lam x
+      (lam rest
+        (case rest
+          (lam y
+            (lam ignored-tail
+              (force
+               [[[(force (builtin ifThenElse))
+                  [(builtin lessThanEqualsInteger) x y]]
+                 (delay (sorted rest))]
+                (delay (con bool #f))])))
+          [(builtin equalsInteger) x x])))
+    (con bool #t)))
+
+(define/refined keep-sorted
+  ((xs list #:where (sorted xs)))
+  #:returns (r list #:where (sorted r))
+  xs)
+```
+
+Predicate arguments and UPLC lambda binders shadow registered predicate names,
+and predicate calls must be fully applied.
+
+Without `#:decreases`, recursive predicates retain the fueled semantics above:
+they are useful for bounded checks, but proof cost grows with the amount of
+unrolling. For a structural theorem, identify the list argument that strictly
+decreases:
+
+```scheme
+(define-upred integerList
+  ((xs list))
+  #:decreases xs
+  (case xs
+    (lam head
+      (lam tail
+        (force
+         [[[(force (builtin ifThenElse))
+            [(builtin equalsInteger) head head]]
+           (delay (integerList tail))]
+          (delay (con bool #f))])))
+    (con bool #t)))
+```
+
+Structural proof mode unfolds the current constructor once and represents the
+predicate on an unknown tail as a compact SMT Boolean atom. It reduces any
+constructor prefix built by the function, then stops at the first symbolic
+tail. This makes the proof obligation depend on the function body rather than
+the input length.
+
+Recursive refined functions use the matching `define/refined-rec` and `recur`
+forms:
+
+```scheme
+(define/refined-rec sort
+  ((xs list #:where (integerList xs)))
+  #:decreases xs
+  #:returns (result list #:where (sorted result))
+  (case xs
+    (lam head
+      (lam tail
+        (refined-call #:summary insert head (recur tail))))
+    (con (list integer) ())))
+```
+
+`recur` is accepted only when its declared decreasing argument is a tail bound
+by a `case` on the original list (or a nested tail). The verifier checks one
+body layer under the induction hypothesis supplied by the recursive summary;
+a same-size recursive call is rejected before SMT solving. The generated UPLC
+term remains an ordinary call-by-value fixed point for execution.
+
+The current structural checker is intentionally narrow: the measure must be a
+builtin constant-list argument, recursive calls must use syntactically tracked
+tails, and structural predicate helpers must form an acyclic dependency graph
+(self recursion is allowed). Arbitrary measures and mutually recursive
+structural predicate groups need a stronger termination checker.
+
+`example-refinement-sort.ss` remains the fueled, length-at-most-two example.
+`example-refinement-sort-unbounded.ss` proves insertion sort total and sorted
+for every finite integer list, then executes the generated UPLC on lists through
+length 50. On the reference development machine the entire proof and runtime
+regression complete in under a second and stay below 100 MB RSS.
 
 Refined functions compose with `refined-call`. Calls inline the callee's exact
 UPLC body by default, so the caller can use every relationship exposed by the
@@ -357,6 +481,10 @@ chez --script example-refinement-complex-predicates.ss
 chez --script example-refinement-complex-predicates.ss --verbose
 chez --script example-refinement-branching.ss
 chez --script example-refinement-branching.ss --verbose
+chez --script example-refinement-direct-calls.ss
+chez --script example-refinement-recursive-predicates.ss
+chez --script example-refinement-sort.ss
+chez --script example-refinement-sort-unbounded.ss
 chez --script example-refinement-contract.ss
 chez --script example-refinement-contract.ss --verbose
 ```

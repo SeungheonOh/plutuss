@@ -32,7 +32,8 @@
           seq-empty seq-empty-sort seq-unit seq-len seq-nth seq-append seq-extract seq-of-bytes
           str-append op-add op-sub op-mul op-div op-mod op-lt op-le op-gt op-ge op-neg
           prelude datatype-preamble opaque-ufs ufdecl-render
-          make-smt-script smt-script-consts smt-script-side smt-script-asserts
+          make-smt-script make-smt-script/decls
+          smt-script-consts smt-script-side smt-script-asserts smt-script-decls
           smt-script->smtlib z3-command run-z3 z3-check z3-model
           ;; UPLC -> SMT denotational symbolic compiler
           sv-const sv-dyn sv-fo sv-pair sv-lam sv-delay sv-constr sv-builtin sv-choice symv-tag
@@ -45,7 +46,7 @@
           merge-val sym-merge reify-fo reify-v reify-err
           const->sexpr data->sexpr const-literal sym-lookup
           builtin-name builtin-spec expected-args
-          make-assumption-call assumption-call?
+          make-assumption-call assumption-call? current-assumption-fuel
           sym-eval eval-sym sym-apply apply-sym sym-force force-sym sym-case case-sym
           eval-builtin-sym
           mk-input uplc-symbolic-compile default-fuel
@@ -54,11 +55,69 @@
           goal-equals-v goal-returns-bool goal-returns-int
           goal-errors goal-succeeds goal-indeterminate
           compiled->script compiled->smtlib
+          ;; Current refinement-independent UPLC -> SMT compiler
+          smt-parameter smt-normalize-term smt-normalize-text-term
+          smt-normalize-flat-term smt-normalize-assertion
+          smt-normalize-flat-assertion smt-normalize-query
+          smt-normalize-flat-query
+          symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
+          symbolic-data symbolic-value symbolic-constructor-tag
+          symbolic-declaration? symbolic-declaration-name
+          symbolic-declaration-sort symbolic-declaration-value
+          symbolic-declaration-assumptions
+          symbolic-declaration-with-assumptions
+          expectation-succeeds expectation-error expectation-bool expectation-int
+          assertion-expecting assertion-succeeds assertion-returns-bool
+          assertion-returns-int assertion-errors assertion-applied-with
+          assertion-applied assertion-result-satisfies
+          assertion-result-satisfies-with assertion-on-parameter
+          assertion-on-parameter-with assertion-on-parameters
+          assertion-on-parameters-with assertion-result-and-parameters-satisfy
+          assertion-result-and-parameters-satisfy-with
+          assertion-on-parameter-checked assertion-on-parameters-checked
+          asserted-term-of asserted-term-erase asserted-term-asserting
+          asserted-term-asserting-all asserted-term-expecting
+          asserted-term-succeeds asserted-term-returns-bool
+          asserted-term-returns-int asserted-term-errors
+          asserted-term-applied-with asserted-term-applied
+          asserted-term-applied-to-declarations-with
+          asserted-term-applied-to-declarations
+          asserted-term-result-satisfies-with asserted-term-result-satisfies
+          asserted-term-applied-result-satisfies-with
+          asserted-term-applied-result-satisfies
+          uplc-query-of-term uplc-query-erase uplc-query-target
+          uplc-query-with-expectation uplc-query-apply-arguments
+          uplc-query-consume-result uplc-query-asserting
+          uplc-query-asserting-all
+          compile-checked compile-succeeds compile-bool-true
+          compile-bool-equal compile-int-equal compile-error
+          compile-with-assertions-checked
+          compile-assertions-satisfiable-checked
+          compile-assertion-queries-checked compile-uplc-query-checked
+          compile-uplc-query-queries-checked
+          smt-compile smt-compile-succeeds smt-compile-bool-true
+          smt-compile-bool-equal smt-compile-int-equal smt-compile-error
+          smt-compile-flat smt-compile-flat-succeeds
+          smt-compile-flat-bool-true smt-compile-flat-bool-equal
+          smt-compile-flat-int-equal smt-compile-flat-error
+          smt-compile-query smt-compile-flat-query
+          compiled-smt-query? compiled-query-smtlib
+          compiled-query-status-smtlib compiled-query-script-copy
+          compiled-assertion-queries? compiled-assertion-satisfiability
+          compiled-assertion-target
+          smt-command-script? smt-script-commands smt-script-assertions
+          smt-render-script smt-render-script-dag
+          smt-render-expr smt-render-expr-dag smt-render-expr-dag-result
+          smt-dag-render-result? smt-dag-render-text
+          smt-dag-render-bindings
+          solve-compiled-query solve-uplc-query solve-flat-uplc-query z3-result?
+          z3-result-status z3-result-model-output smt-z3-command
           ;; UPLC-predicate refinement checker
           current-refinement-fuel clear-refinements!
-          define-upred define/refined define-refined refined-call verify/refine
-          register-upred! lookup-upred upred?
-          register-refined! lookup-refined refined-function?
+          define-upred define/refined define-refined define/refined-rec
+          refined-call recur verify/refine
+          register-upred! register-upred-structural! lookup-upred upred?
+          register-refined! register-refined-rec! lookup-refined refined-function?
           refined-function-term refined-function-inline-term refined-function-body
           refined-may-fail? refined-fails-when
           eval-predicate eval-predicate-call
@@ -75,4 +134,6 @@
   (import (plutuss base) (plutuss value) (plutuss cbor) (plutuss cost)
           (plutuss state) (plutuss builtins) (plutuss machine)
           (plutuss frontend) (plutuss output) (plutuss flat) (plutuss dsl)
-          (plutuss smt) (plutuss compile) (plutuss refine)))
+          (plutuss smt) (plutuss compile) (plutuss refine)
+          (rename (plutuss smt compiler)
+                  (z3-command smt-z3-command))))

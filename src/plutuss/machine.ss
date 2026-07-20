@@ -23,6 +23,15 @@
 
   (define frame-done (vector 'no-frame))
 
+  (define (resolve-builtin desc)
+    (cond ((bdesc? desc) desc)
+          ((symbol? desc)
+           (or (builtin-lookup (symbol->string desc))
+               (eval-failure "unknown builtin")))
+          ((string? desc)
+           (or (builtin-lookup desc) (eval-failure "unknown builtin")))
+          (else (eval-failure "invalid builtin descriptor"))))
+
   (define (machine-run term)
     (parameterize ((current-run-state (new-run-state)))
       (spend! machine-startup-cpu machine-startup-mem)
@@ -43,7 +52,9 @@
       ((con c) (step!) (return ctx (vector 'vcon c)))
       ((force body) (step!) (compute (vector 'force-frame ctx) env body))
       ((uerror) (eval-failure "error term"))
-      ((builtin desc) (step!) (return ctx (vector 'vbuiltin desc 0 '() 0)))
+      ((builtin desc)
+       (step!)
+       (return ctx (vector 'vbuiltin (resolve-builtin desc) 0 '() 0)))
       ((constr tag fields)
        (step!)
        (if (null? fields)

@@ -8,7 +8,7 @@
   (export
    ;; SExpr constructors and combinators
    s-int s-bool s-str s-atom s-app s-tag
-   sNot sAnd sOr sImplies sIte sEq sNe sAll sAny sOrs s-beq
+   sNot sAnd sOr sImplies sIte sEq sNe sAll sAny sOrs s-beq s-simplify-bool
    s-render
    ;; sorts
    ssort-render sanitize
@@ -31,7 +31,8 @@
    op-add op-sub op-mul op-div op-mod op-lt op-le op-gt op-ge op-neg
    ;; prelude and scripts
    prelude datatype-preamble opaque-ufs ufdecl-render
-   make-smt-script smt-script-consts smt-script-side smt-script-asserts
+   make-smt-script make-smt-script/decls
+   smt-script-consts smt-script-side smt-script-asserts smt-script-decls
    smt-script->smtlib
    ;; z3 bridge
    z3-command run-z3 z3-check z3-model)
@@ -92,13 +93,74 @@
           ((null? bs) #f)
           (else (and (s-beq (car as) (car bs)) (s-beq-list (cdr as) (cdr bs))))))
 
+  ;; Query-boundary Boolean normalization, ported from the project-axiom-free
+  ;; Lean proof in Moist.SMT.Optimize.  Other applications remain opaque so these
+  ;; rewrites preserve even partial/ill-sorted Boolean observation.
+  (define (s-exact-app? e head arity)
+    (and (vector? e)
+         (eq? (vector-ref e 0) 's-app)
+         (string=? (vector-ref e 1) head)
+         (= (length (vector-ref e 2)) arity)))
+
+  (define (s-query-not a)
+    (cond ((s-true? a) (s-bool #f))
+          ((s-false? a) (s-bool #t))
+          ((s-exact-app? a "not" 1) (car (vector-ref a 2)))
+          (else (s-app "not" (list a)))))
+
+  (define (s-query-and a b)
+    (cond ((s-true? a) b)
+          ((s-true? b) a)
+          (else (s-app "and" (list a b)))))
+
+  (define (s-query-or a b)
+    (cond ((s-false? a) b)
+          ((s-false? b) a)
+          (else (s-app "or" (list a b)))))
+
+  (define (s-query-ite c t e)
+    (cond ((s-true? c) t)
+          ((s-false? c) e)
+          ((and (s-true? t) (s-false? e)) c)
+          ((and (s-false? t) (s-true? e)) (s-query-not c))
+          (else (s-app "ite" (list c t e)))))
+
+  (define (s-simplify-bool e)
+    (if (and (vector? e) (eq? (vector-ref e 0) 's-app))
+        (let ((head (vector-ref e 1)) (args (vector-ref e 2)))
+          (cond
+           ((and (string=? head "not") (= (length args) 1))
+            (s-query-not (s-simplify-bool (car args))))
+           ((and (string=? head "and") (= (length args) 2))
+            (s-query-and (s-simplify-bool (car args))
+                         (s-simplify-bool (cadr args))))
+           ((and (string=? head "or") (= (length args) 2))
+            (s-query-or (s-simplify-bool (car args))
+                        (s-simplify-bool (cadr args))))
+           ((and (string=? head "ite") (= (length args) 3))
+            (s-query-ite (s-simplify-bool (car args))
+                         (s-simplify-bool (cadr args))
+                         (s-simplify-bool (caddr args))))
+           (else e)))
+        e))
+
   ;; These follow Moist.SMT.Expr: only boolean negation folds literals.
   (define (sNot e)
     (cond ((s-true? e) (s-bool #f))
           ((s-false? e) (s-bool #t))
           (else (s-app "not" (list e)))))
-  (define (sAnd a b)     (s-app "and" (list a b)))
-  (define (sOr a b)      (s-app "or" (list a b)))
+  ;; These construction-time rules are proved for the compiler's Boolean
+  ;; operands by Moist.SMT.Semantics.eval_and_of_bools/eval_or_of_bools.
+  (define (sAnd a b)
+    (cond ((or (s-false? a) (s-false? b)) (s-bool #f))
+          ((s-true? a) b)
+          ((s-true? b) a)
+          (else (s-app "and" (list a b)))))
+  (define (sOr a b)
+    (cond ((or (s-true? a) (s-true? b)) (s-bool #t))
+          ((s-false? a) b)
+          ((s-false? b) a)
+          (else (s-app "or" (list a b)))))
   (define (sImplies a b) (s-app "=>" (list a b)))
   (define (sIte c t e)   (s-app "ite" (list c t e)))
   (define (sEq a b)      (s-app "=" (list a b)))
@@ -215,16 +277,33 @@
 
   (define vl-nil        (s-app "VNil" '()))
   (define (vl-cons h t) (s-app "VCons" (list h t)))
-  (define (vl-hd e)     (s-app "vhead" (list e)))
-  (define (vl-tl e)     (s-app "vtail" (list e)))
-  (define (vl-is-nil e) (is-ctor "VNil" e))
+  ;; Reduce datatype operations when the constructor is already visible.
+  ;; This exposes a known prefix without expanding an unknown tail.
+  (define (vl-known-constructor e)
+    (and (vector? e)
+         (eq? (vector-ref e 0) 's-app)
+         (let ((head (vector-ref e 1)) (args (vector-ref e 2)))
+           (cond ((and (string=? head "VNil") (null? args)) 'nil)
+                 ((and (string=? head "VCons") (= (length args) 2))
+                  (cons 'cons args))
+                 (else #f)))))
+  (define (vl-hd e)
+    (let ((known (vl-known-constructor e)))
+      (if (and (pair? known) (eq? (car known) 'cons))
+          (cadr known)
+          (s-app "vhead" (list e)))))
+  (define (vl-tl e)
+    (let ((known (vl-known-constructor e)))
+      (if (and (pair? known) (eq? (car known) 'cons))
+          (caddr known)
+          (s-app "vtail" (list e)))))
+  (define (vl-is-nil e)
+    (let ((known (vl-known-constructor e)))
+      (cond ((eq? known 'nil) (s-bool #t))
+            ((and (pair? known) (eq? (car known) 'cons)) (s-bool #f))
+            (else (is-ctor "VNil" e)))))
   (define (vl-of-list xs) (if (null? xs) vl-nil (vl-cons (car xs) (vl-of-list (cdr xs)))))
-  (define (vl-sis-nil e)
-    (cond ((and (eq? (vector-ref e 0) 's-app) (string=? (vector-ref e 1) "VNil")
-                (null? (vector-ref e 2))) (s-bool #t))
-          ((and (eq? (vector-ref e 0) 's-app) (string=? (vector-ref e 1) "VCons")
-                (fx=? (length (vector-ref e 2)) 2)) (s-bool #f))
-          (else (vl-is-nil e))))
+  (define (vl-sis-nil e) (vl-is-nil e))
   (define (vl-shd e) (vl-hd e))
   (define (vl-stl e) (vl-tl e))
 
@@ -453,10 +532,14 @@
                                (string-append acc (ufdecl-render (car us)) "\n"))))))
 
   ;;; ---- Script assembly --------------------------------------------------
-  (define (make-smt-script consts side asserts) (vector consts side asserts))
+  (define (make-smt-script consts side asserts) (vector consts side asserts '()))
+  (define (make-smt-script/decls consts side asserts decls)
+    (vector consts side asserts decls))
   (define (smt-script-consts s)  (vector-ref s 0))
   (define (smt-script-side s)    (vector-ref s 1))
   (define (smt-script-asserts s) (vector-ref s 2))
+  (define (smt-script-decls s)
+    (if (> (vector-length s) 3) (vector-ref s 3) '()))
 
   (define (assertion-expr a)
     (if (and (pair? a) (string? (car a))) (cdr a) a))
@@ -470,6 +553,13 @@
     (let ((out (open-output-string)))
       (put-string out prelude)
       (for-each
+       (lambda (decl)
+         (put-string out decl)
+         (unless (and (> (string-length decl) 0)
+                      (char=? (string-ref decl (- (string-length decl) 1)) #\newline))
+           (newline out)))
+       (smt-script-decls s))
+      (for-each
        (lambda (c)
          (put-string out "(declare-const ")
          (put-string out (car c))
@@ -478,7 +568,9 @@
          (put-string out ")\n"))
        (smt-script-consts s))
       (for-each (lambda (e) (emit-assert out e)) (smt-script-side s))
-      (for-each (lambda (e) (emit-assert out (assertion-expr e))) (smt-script-asserts s))
+      (for-each
+       (lambda (e) (emit-assert out (s-simplify-bool (assertion-expr e))))
+       (smt-script-asserts s))
       (put-string out "(check-sat)\n(get-model)\n")
       (get-output-string out)))
 
