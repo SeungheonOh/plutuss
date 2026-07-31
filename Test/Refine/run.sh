@@ -14,6 +14,9 @@ cd "$repo_root"
 for test in \
   Test/Refine/aggregate-facade.ss \
   Test/Refine/frontend.ss \
+  Test/Refine/artifact-parity.ss \
+  Test/Refine/workflow-z3.ss \
+  Test/Refine/interface-entailment-z3.ss \
   Test/Refine/exact-z3.ss \
   Test/Refine/all-kinds-z3.ss \
   Test/Refine/semantics-z3.ss \

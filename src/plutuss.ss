@@ -102,7 +102,48 @@
           refinement-obligation-actual refinement-obligation-ok?
           refinement-obligation-query refinement-obligation-model
           refinement-obligation-detail
-          refinement-report display-refinement-report)
+          refinement-report display-refinement-report
+          refinement-invariant-bundle? make-refinement-invariant-bundle
+          compose-refinement-invariant-bundles
+          refinement-invariant-bundle-name
+          refinement-invariant-bundle-predicates
+          refinement-invariant-bundle-components
+          refinement-invariant-bundle-fingerprint
+          refinement-invariant-use? make-refinement-invariant-use
+          refinement-invariant-use-phase refinement-invariant-use-bundle
+          refinement-case? make-refinement-case
+          refinement-case-name refinement-case-definition
+          refinement-case-invariant-uses refinement-case-fingerprint
+          refinement-workflow? make-refinement-workflow
+          refinement-workflow-name refinement-workflow-cases
+          refinement-workflow-fingerprint
+          refinement-case-verification?
+          refinement-case-verification-case
+          refinement-case-verification-result
+          refinement-workflow-verification?
+          refinement-workflow-verification-workflow
+          refinement-workflow-verification-cases
+          refinement-workflow-verification-status
+          verify-refinement-workflow
+          refinement-interface-entailment?
+          make-refinement-interface-entailment
+          refinement-interface-entailment-name
+          refinement-interface-entailment-workflow
+          refinement-interface-entailment-source-case
+          refinement-interface-entailment-target-case
+          refinement-interface-entailment-wiring
+          refinement-interface-entailment-fingerprint
+          refinement-interface-entailment-verification?
+          refinement-interface-entailment-verification-entailment
+          refinement-interface-entailment-verification-workflow
+          refinement-interface-entailment-verification-source
+          refinement-interface-entailment-verification-target
+          refinement-interface-entailment-verification-bridge
+          refinement-interface-entailment-verification-status
+          refinement-interface-entailment-verification-non-vacuity-actual
+          verify-refinement-interface-entailment
+          refinement-evidence-sexp refinement-evidence-string
+          write-refinement-evidence)
   (import (plutuss base) (plutuss value) (plutuss cbor) (plutuss cost)
           (plutuss state) (plutuss builtins) (plutuss machine)
           (plutuss frontend) (plutuss output) (plutuss flat) (plutuss dsl)

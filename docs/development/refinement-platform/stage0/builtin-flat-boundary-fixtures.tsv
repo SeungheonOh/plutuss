@@ -1,0 +1,8 @@
+case_id	plutus_core_version	official_flat_index	official_name	expected_flat_program_hex	scheme_descriptor_index	scheme_current_encode_hex	moist_current_encode_index	moist_current_encode_hex	moist_current_decode_index	disposition
+BFT-058	1.1.0	58	bls12_381_G1_compress	0101007741	58	0101007741	59	0101007761	58	repair-moist-encoder
+BFT-065	1.1.0	65	bls12_381_G2_compress	0101007821	65	0101007821	66	0101007841	65	repair-moist-encoder
+BFT-091	1.1.0	91	indexArray	0101007b61	91	0101007b61	91	0101007b61	91	control-must-remain-byte-identical
+BFT-092	1.1.0	92	bls12_381_G1_multiScalarMul	0101007b81	99	0101007c61	92	0101007b81	92	repair-scheme
+BFT-093	1.1.0	93	bls12_381_G2_multiScalarMul	0101007ba1	100	0101007c81	93	0101007ba1	93	repair-scheme
+BFT-094	1.1.0	94	insertCoin	0101007bc1	92	0101007b81	94	0101007bc1	94	repair-scheme
+BFT-100	1.1.0	100	scaleValue	0101007c81	98	0101007c41	96	0101007c01	96	repair-scheme-and-moist-encoder-decoder

@@ -1,0 +1,245 @@
+{
+  "schema": "plutuss-stage0-flat-repair-attestation",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T07:30:06Z",
+  "recordStatus": "paired-post-repair-candidate-awaiting-independent-review",
+  "releaseEligible": false,
+  "originalStage0Complete": false,
+  "authoritativeCostEvidencePresent": false,
+  "authorizedScope": "official-flat-builtin-mapping-repair",
+  "authorization": {
+    "acceptedCheckpointManifestSha256": "ca668d5a2ffb0dd45dc2a9ab6432d97a84f6c6b5f7f9ff2f30d5ce7b7eb617b0",
+    "routingCorrectedCheckpointManifestPath": "docs/development/refinement-platform/stage0/checkpoint-manifest.json",
+    "routingCorrectedCheckpointManifestSha256": "2bf2f6c0346eb6fa223cb18d1d6c26edb9c7ef24edf60fc1fa39db6d74db5cfd",
+    "routingCorrectionOnly": true,
+    "routingCorrection": "build Test.Plutus.FlatBuiltinOrder explicitly before direct Lean execution; default lake build does not compile this otherwise-unimported module"
+  },
+  "atomicState": {
+    "gateStatus": "all-executable-gates-passed-review-pending",
+    "schemeAcceptedIndependently": false,
+    "moistAcceptedIndependently": false,
+    "pairedAcceptanceRequired": true,
+    "commitsCreated": false,
+    "mergesPerformed": false,
+    "publicationPerformed": false
+  },
+  "repositories": {
+    "plutuss": {
+      "path": "/home/sho/io/plutuss",
+      "head": "c8d57678c4c18854daf3ec4998d6eb0da6c8797e",
+      "headTree": "7d3524a76351e1202dbe4ebcf5f57df12895ed7b",
+      "allowlistedFiles": [
+        {
+          "path": "src/plutuss/builtins.ss",
+          "preRepairSha256": "d163d68cec09c9f8d1dccc6e5b047dabf4a11dd80dcad29e8bcaf44eaf0e9fe9",
+          "postRepairSha256": "4ac1b6b186d6945b85c4dafc9e01088ad9decdf8e0d56a1ceba992eac16e6214",
+          "numstat": {
+            "insertions": 12,
+            "deletions": 12
+          }
+        },
+        {
+          "path": "Test/SMT/ported/builtin-policy.ss",
+          "preRepairSha256": "4db58edfe44a6608d6e63ba0d16b092119a2e73103cd584e7137d57439358e6f",
+          "postRepairSha256": "d1f1d3ea081e722d6e49f92e910a47bf7bc4708d11a1beb6141f530703ffa837",
+          "numstat": {
+            "insertions": 82,
+            "deletions": 0
+          }
+        }
+      ],
+      "canonicalProductPatch": {
+        "command": "git diff --binary -- src/plutuss/builtins.ss Test/SMT/ported/builtin-policy.ss",
+        "sha256": "332e8bd27dfd722a7391185bbe960377b821c962cabd11c481936b71c900fc0c",
+        "bytes": 7471,
+        "lines": 155,
+        "diffCheckPassed": true
+      }
+    },
+    "moist": {
+      "path": "/home/sho/io/wip/moist",
+      "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+      "headTree": "26197106ca453a5c5061989e11477c67fd2bdfa0",
+      "allowlistedFiles": [
+        {
+          "path": "Moist/Plutus/Encode.lean",
+          "preRepairSha256": "156ba67cc4c9c1f125c82ce97c9fb0939870c28d365958da3f0189144a496504",
+          "postRepairSha256": "c86791f7e0a6df260e691f2d4e2eac55279edbd128fdb056bc4bc02afa6332ff",
+          "numstat": {
+            "insertions": 11,
+            "deletions": 11
+          }
+        },
+        {
+          "path": "Moist/Plutus/Decode.lean",
+          "preRepairSha256": "afb733d24a3e2654b39b8b285409471628b5aa09d3bb29c563be12bdf8931f28",
+          "postRepairSha256": "16e882ed0a685415aa03ea3d91725edf46c4d4acaf547edf0f1b066728a8cd65",
+          "numstat": {
+            "insertions": 5,
+            "deletions": 5
+          }
+        },
+        {
+          "path": "Test/Plutus/FlatBuiltinOrder.lean",
+          "preRepairState": "absent",
+          "postRepairSha256": "9d839acfb382d9651263dc889e66080c99a1bef793b50ea85e8fe8b15a2a740b",
+          "numstat": {
+            "insertions": 157,
+            "deletions": 0
+          }
+        }
+      ],
+      "canonicalProductPatch": {
+        "command": "{ git diff --binary -- Moist/Plutus/Encode.lean Moist/Plutus/Decode.lean; git diff --no-index --binary /dev/null Test/Plutus/FlatBuiltinOrder.lean || test \"$?\" -eq 1; }",
+        "sha256": "b239c9512d08540328c7c770ab8749035d4818756a037defc4763e608d884bfe",
+        "bytes": 6642,
+        "lines": 228,
+        "diffCheckPassed": true
+      }
+    }
+  },
+  "mappingResults": {
+    "officialFlatRowCount": 101,
+    "orderedIndexNameDataSha256": "54ae4c341773b700fdf929befdebcf7b7aff8e754704173dd9437dcc180b92fe",
+    "schemeDescriptorEncodeDecodeMismatchIndices": [],
+    "moistEncodeMismatchIndices": [],
+    "moistDecodeMismatchIndices": [],
+    "sparseFixtureCaseIds": [
+      "BFT-058",
+      "BFT-065",
+      "BFT-091",
+      "BFT-092",
+      "BFT-093",
+      "BFT-094",
+      "BFT-100"
+    ],
+    "sparseFixtureCount": 7,
+    "sparseDecodeNameReencodeByteIdentical": true,
+    "supportedCount": 65,
+    "unsupportedCount": 36,
+    "batch6SupportedCount": 5,
+    "batch6UnsupportedCount": 9,
+    "policyChanged": false
+  },
+  "postRepairEvidence": [
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-policy-post-repair.json",
+      "sha256": "cc5339acd33e741300a8d76046ea6b30435073efbf164ffd6f31fb644d8cce51"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-flat-order-differential-post-repair.tsv",
+      "sha256": "a3013a8f17fe7392ee3e7d1c55a2311c3f1ba04f7264d20b697afc5b2c9214f1"
+    }
+  ],
+  "preRepairEvidence": {
+    "immutable": true,
+    "policyPath": "docs/development/refinement-platform/stage0/builtin-policy.json",
+    "policySha256": "a0c93bee826ebff341ee7023564f98653ae15544420fc07098a374e413a6066a",
+    "differentialPath": "docs/development/refinement-platform/stage0/builtin-flat-order-differential.tsv",
+    "differentialSha256": "bd0b61d35899e10bee5063d9428ca74e0a8bbad9b5bd342d78daacd641d9b333"
+  },
+  "commands": [
+    {
+      "sequence": 1,
+      "repository": "moist",
+      "command": "lake build Test.Plutus.FlatBuiltinOrder",
+      "exit": 0,
+      "durationSeconds": 0.53,
+      "result": "425 jobs",
+      "outputSha256": "784c36d51001ff3b623bbbd8f1a93923fc7c3b1c3cf71c0fb9c326cf9d29f15b"
+    },
+    {
+      "sequence": 2,
+      "repository": "moist",
+      "command": "lake env lean Test/Plutus/FlatBuiltinOrder.lean",
+      "exit": 0,
+      "durationSeconds": 0.54,
+      "result": "all compile-time assertions passed",
+      "outputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "sequence": 3,
+      "repository": "moist",
+      "command": "lake build",
+      "exit": 0,
+      "durationSeconds": 0.42,
+      "result": "423 jobs",
+      "outputSha256": "1561f5b06d7a25de21ac4be6744023ed8f71e8cd4b4fc7e3b8c290b33edc70aa"
+    },
+    {
+      "sequence": 4,
+      "repository": "plutuss",
+      "command": "CHEZSCHEMELIBDIRS=\"$PWD/src\" /home/sho/.local/bin/chez --script Test/SMT/ported/builtin-policy.ss",
+      "exit": 0,
+      "durationSeconds": 0.38,
+      "result": "679 checks, 0 failures",
+      "outputSha256": "bf5fa6ffb30e51200b9e399504caa20f44b9cf227ddfaadcdef08cbd6800a3f1"
+    },
+    {
+      "sequence": 5,
+      "repository": "plutuss",
+      "command": "Test/SMT/run.sh",
+      "exit": 0,
+      "durationSeconds": 16.46,
+      "result": "all existing suite rows passed",
+      "outputSha256": "eccce00a9ba88ca8d1760913c6f6562a63da60eff6b7a4203d1686e0a515628e"
+    },
+    {
+      "sequence": 6,
+      "repository": "plutuss",
+      "command": "Test/Refine/run.sh",
+      "exit": 0,
+      "durationSeconds": 7.04,
+      "result": "all existing suite rows passed",
+      "outputSha256": "2979f420c81c4c5515dff4ccbc32da711df6c70c9a3417157930ce62d1412ed9"
+    }
+  ],
+  "routingIncident": {
+    "initialCommand": "lake env lean Test/Plutus/FlatBuiltinOrder.lean",
+    "initialExit": 1,
+    "cause": "stale compiled Encode/Decode artifacts before the otherwise-unimported new module was built",
+    "sourceOrTestEditMadeInResponse": false,
+    "independentlyReproduced": true,
+    "correctiveAction": "run the explicit module build before direct Lean",
+    "correctedResult": "pass"
+  },
+  "protectedPreExistingWork": [
+    {
+      "path": "Jul30Prompt.md",
+      "sha256": "5882fea2a3d24d60c800382f3d9092e2ab60a3efa707be1614b8401bba3eaaaa",
+      "unchanged": true
+    },
+    {
+      "path": "src/plutuss/flat.ss",
+      "sha256": "1c9a8b9bedadc0b3c72a517a4c63a8cf39635a2eefd2692c930a32184ffae7ae",
+      "unchanged": true
+    },
+    {
+      "path": "Test/Refine/run.sh",
+      "sha256": "6e75fd6b1fe3cdb700c1857007d538be94a3d9dcb65fd90b172629ec2a73b1b2",
+      "unchanged": true
+    },
+    {
+      "path": "Test/Refine/artifact-parity.ss",
+      "sha256": "dc3fea09ee660167d46a477e03ddb514c4df6d813f3867a16e37c6b1dfc15dd2",
+      "unchanged": true
+    }
+  ],
+  "negativeAssertions": {
+    "semanticOrProofChange": false,
+    "costOrBudgetClaim": false,
+    "coverageExpansion": false,
+    "checkerPolicyExpansion": false,
+    "compatibilityClaim": false,
+    "stableOrProductionClaim": false,
+    "mergeOrPublication": false,
+    "stage0CompletionClaim": false,
+    "risksClosed": []
+  },
+  "independentReviews": {
+    "required": true,
+    "researchReview": "pending",
+    "adversarialReview": "pending",
+    "acceptanceRecordedExternallyAgainstExactAttestationSha256": true
+  }
+}

@@ -1,0 +1,540 @@
+{
+  "schema": "plutuss-stage0-controlled-deviation-checkpoint",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T06:59:08Z",
+  "recordStatus": "provisional-implementation-only",
+  "releaseEligible": false,
+  "originalStage0Complete": false,
+  "authoritativeCostEvidencePresent": false,
+  "authorizedScope": "official-flat-builtin-mapping-repair",
+  "implementationAuthorizedBeforeFocusedReview": false,
+  "activationCondition": "focused research and adversarial reviewers must both accept this exact manifest and its bound evidence; acceptance is recorded externally without changing this record",
+  "riskState": {
+    "R020Open": true,
+    "R023Open": true,
+    "risksClosedByThisRecord": []
+  },
+  "canonicalization": {
+    "encoding": "UTF-8",
+    "format": "JSON with two-space indentation and key order as written",
+    "integers": "base-10 JSON integers",
+    "finalNewline": true,
+    "duplicateKeysRejected": true,
+    "selfDigestExcluded": true,
+    "finalRepositoryCommitExcluded": true
+  },
+  "deploymentAuthority": {
+    "network": "mainnet",
+    "protocolMajor": 11,
+    "ledgerLanguage": "PlutusV3",
+    "plutusCoreTarget": "1.1.0",
+    "semanticsVariant": "DefaultFunSemanticsVariantE",
+    "cardanoNode": {
+      "release": "11.0.1",
+      "annotatedTagObject": "704cd2e4c2ffa84cc2fb4a54ba98b849054baa9c",
+      "peeledCommit": "97036a66bcf8c89f687ae57a048eecc0389977ef",
+      "tree": "689e229f4de7cfe724dcaa684f362aff8cb6176b"
+    },
+    "plutus": {
+      "nodeReleasePageCommit": "f92b7d7d82622a26caf456a6be33859f697e2cfc",
+      "releaseTagCommit": "ac40fae4dea9dcad51b38a9c5c48148655cb13a2",
+      "commonParent": "7997776cedf90281b63d63c9865b8bc49557238f",
+      "commonSemanticTree": "06ecf914b4a9ac66b3c8c932f7c65eaf60a01311",
+      "commitObjectsIdentical": false,
+      "treeAndContentIdentical": true,
+      "builtinFlatMappingPath": "plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs",
+      "builtinFlatMappingBlob": "af7d7b465cd6754237eaa7674b0a30c830b57bfe",
+      "builtinFlatMappingAuthorityRule": "the explicit Flat DefaultFun encode/decode mapping is authoritative; constructor declaration order and local registries are not"
+    }
+  },
+  "pairedRepositoryState": {
+    "plutuss": {
+      "path": "/home/sho/io/plutuss",
+      "remote": "git@github.com:seungheonoh/plutuss",
+      "branch": "uplc-smt-compiler",
+      "head": "c8d57678c4c18854daf3ec4998d6eb0da6c8797e",
+      "tree": "7d3524a76351e1202dbe4ebcf5f57df12895ed7b",
+      "parent": "058a95e43f4cdddee34a5ba23c1dab76d867295b",
+      "clean": false,
+      "porcelainV2Bytes": 335,
+      "porcelainV2Sha256": "45dfde17d58fc84ad2645c289c1811e07ea7eb2c550d5712b95f748ba74a87ad",
+      "preExistingDirtyEntries": [
+        {
+          "path": "src/plutuss/flat.ss",
+          "state": "modified",
+          "owner": "accepted Proposal 01",
+          "sha256": "1c9a8b9bedadc0b3c72a517a4c63a8cf39635a2eefd2692c930a32184ffae7ae"
+        },
+        {
+          "path": "Test/Refine/run.sh",
+          "state": "modified",
+          "owner": "accepted Proposal 01",
+          "sha256": "6e75fd6b1fe3cdb700c1857007d538be94a3d9dcb65fd90b172629ec2a73b1b2"
+        },
+        {
+          "path": "Test/Refine/artifact-parity.ss",
+          "state": "untracked",
+          "owner": "accepted Proposal 01",
+          "sha256": "dc3fea09ee660167d46a477e03ddb514c4df6d813f3867a16e37c6b1dfc15dd2"
+        },
+        {
+          "path": "Jul30Prompt.md",
+          "state": "untracked-protected-user-work",
+          "owner": "user",
+          "sha256": "5882fea2a3d24d60c800382f3d9092e2ab60a3efa707be1614b8401bba3eaaaa"
+        },
+        {
+          "path": "docs/development/",
+          "state": "untracked",
+          "owner": "refinement-platform evidence program"
+        }
+      ]
+    },
+    "moist": {
+      "path": "/home/sho/io/wip/moist",
+      "remote": "git@github.com:seungheonoh/moist",
+      "branch": "sho/smtcompattempt3",
+      "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+      "tree": "26197106ca453a5c5061989e11477c67fd2bdfa0",
+      "parent": "db9fb5b1f1d74fdbe79060eb2b44344be9b9f181",
+      "clean": true,
+      "porcelainV2Bytes": 0,
+      "porcelainV2Sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "plutuzSubmodule": "33b812dbcf88f6851286e54cb93a4a443353f94c"
+    },
+    "atomicAcceptance": {
+      "required": true,
+      "rule": "Scheme and Moist post-repair states are accepted or rejected together; neither half is an independently accepted compatibility state",
+      "preRepairEvidenceImmutable": true,
+      "postRepairAttestationPath": "docs/development/refinement-platform/stage0/flat-repair-attestation.json",
+      "postRepairAttestationCurrentlyPresent": true
+    }
+  },
+  "toolchain": {
+    "plutussHostDefaultLean": {
+      "version": "4.32.2",
+      "commit": "f3b06c705e6c85f5314019d5d3baab0fec5b580c"
+    },
+    "moistPinnedLean": {
+      "version": "4.24.0",
+      "commit": "797c613eb9b6d4ec95db23e3e00af9ac6657f24b",
+      "leanToolchainSha256": "5de3d9f85c0c50481964e21c3b6bbfd044f46ab1d15436bf84974d6718eb0398"
+    },
+    "moistPinnedLake": "5.0.0-src+797c613",
+    "lakefileSha256": "1fa3c2fa6efb30b153f680d2f1bddfd4faa740b23ff0cf7d42c6d9f4cb4adbd9",
+    "lakeManifestSha256": "30f9bb16d77c41c37d1b285ad238be9cde7572c72702e5431f27572a06d062ae",
+    "chez": "10.0.0",
+    "z3": "4.13.3",
+    "zig": "0.15.2",
+    "git": "2.53.0"
+  },
+  "allowedChanges": {
+    "plutuss": {
+      "codePaths": [
+        {
+          "path": "src/plutuss/builtins.ss",
+          "preRepairSha256": "d163d68cec09c9f8d1dccc6e5b047dabf4a11dd80dcad29e8bcaf44eaf0e9fe9",
+          "preRepairWorktreeBlob": "3b8cc648896e0aeea1090c21c90c5f146df5097d",
+          "preRepairHeadBlob": "3b8cc648896e0aeea1090c21c90c5f146df5097d"
+        }
+      ],
+      "testPaths": [
+        {
+          "path": "Test/SMT/ported/builtin-policy.ss",
+          "preRepairSha256": "4db58edfe44a6608d6e63ba0d16b092119a2e73103cd584e7137d57439358e6f",
+          "preRepairWorktreeBlob": "7845c73acd92d96baa766abf516b7f9b076c68f9",
+          "preRepairHeadBlob": "7845c73acd92d96baa766abf516b7f9b076c68f9",
+          "durableSuiteRoute": "Test/SMT/run.sh"
+        }
+      ]
+    },
+    "moist": {
+      "codePaths": [
+        {
+          "path": "Moist/Plutus/Encode.lean",
+          "preRepairSha256": "156ba67cc4c9c1f125c82ce97c9fb0939870c28d365958da3f0189144a496504",
+          "preRepairWorktreeBlob": "f750d5dc1a8695cf28631e11f043f3d285b8e8f3",
+          "preRepairHeadBlob": "f750d5dc1a8695cf28631e11f043f3d285b8e8f3"
+        },
+        {
+          "path": "Moist/Plutus/Decode.lean",
+          "preRepairSha256": "afb733d24a3e2654b39b8b285409471628b5aa09d3bb29c563be12bdf8931f28",
+          "preRepairWorktreeBlob": "d24ca801cd098ccd9ecec28e379d1c4b64214c94",
+          "preRepairHeadBlob": "d24ca801cd098ccd9ecec28e379d1c4b64214c94"
+        }
+      ],
+      "testPaths": [
+        {
+          "path": "Test/Plutus/FlatBuiltinOrder.lean",
+          "preRepairState": "absent",
+          "durableSuiteRoute": "lake build Test.Plutus.FlatBuiltinOrder, then lake env lean Test/Plutus/FlatBuiltinOrder.lean; default lake build does not compile this unimported module"
+        }
+      ]
+    },
+    "allowlistRule": "any product source or test change outside these exact repository-relative paths rejects the wave"
+  },
+  "forbiddenActions": [
+    "change any official Flat tag or index",
+    "change the 101-name ledger set",
+    "change the checked 65/36 partition",
+    "change the Batch-6 5/9 supported/unsupported partition",
+    "add or model a checker-unsupported builtin",
+    "change recursive typed-constant semantics",
+    "change whole-AST preflight or symbolic semantics",
+    "change proofs, theorem statements, axioms, or coverage gates",
+    "embed or depend on the provisional Koios cost vector",
+    "make a cost, budget, or restricting-mode claim",
+    "make a compatibility, verified, stable, production, or release claim",
+    "merge or publish either repository repair as a supported state",
+    "modify protected Jul30Prompt.md",
+    "modify any pre-existing Proposal-01 path",
+    "treat the 77f conformance corpus as deployed authority",
+    "treat the public legacy plutuss compile library as certified, internal, or unreachable"
+  ],
+  "preRepairMismatchSets": {
+    "schemeDescriptorDrivenEncodeDecode": [
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100
+    ],
+    "moistEncode": [
+      58,
+      59,
+      60,
+      65,
+      66,
+      67,
+      96,
+      97,
+      98,
+      99,
+      100
+    ],
+    "moistDecode": [
+      96,
+      97,
+      98,
+      99,
+      100
+    ]
+  },
+  "postRepairGates": {
+    "allRequired": true,
+    "officialOrder": {
+      "rowCount": 101,
+      "orderedIndexNameDataSha256": "54ae4c341773b700fdf929befdebcf7b7aff8e754704173dd9437dcc180b92fe",
+      "expectedSchemeMismatchIndices": [],
+      "expectedMoistEncodeMismatchIndices": [],
+      "expectedMoistDecodeMismatchIndices": [],
+      "oracleMustBeIndependentOfLocalRegistries": true
+    },
+    "sparseBytes": {
+      "caseCount": 7,
+      "caseIds": [
+        "BFT-058",
+        "BFT-065",
+        "BFT-091",
+        "BFT-092",
+        "BFT-093",
+        "BFT-094",
+        "BFT-100"
+      ],
+      "rule": "each frozen official byte program decodes to the expected official name and re-encodes byte-identically"
+    },
+    "policy": {
+      "ledgerNameCount": 101,
+      "supportedCount": 65,
+      "unsupportedCount": 36,
+      "batch6SupportedCount": 5,
+      "batch6UnsupportedCount": 9,
+      "orderedSupportedNamesSha256": "fd4b7a25a7fac5b31ed14885fd4f9050fbbcac5355cee34839c9fbeeabb78010",
+      "orderedUnsupportedNamesSha256": "093374aa8cda823bb75a5802c557d5f7936e3fa57483e130e5e2466763041ba6"
+    },
+    "commands": [
+      {
+        "repository": "moist",
+        "cwd": "/home/sho/io/wip/moist",
+        "command": "lake build Test.Plutus.FlatBuiltinOrder",
+        "expectedExit": 0,
+        "purpose": "compile the otherwise-unimported focused oracle and refresh changed Encode/Decode artifacts before direct Lean execution"
+      },
+      {
+        "repository": "moist",
+        "cwd": "/home/sho/io/wip/moist",
+        "command": "lake env lean Test/Plutus/FlatBuiltinOrder.lean",
+        "expectedExit": 0,
+        "purpose": "focused independent 101-row and sparse-byte oracle"
+      },
+      {
+        "repository": "moist",
+        "cwd": "/home/sho/io/wip/moist",
+        "command": "lake build",
+        "expectedExit": 0,
+        "purpose": "full existing default build; the unimported focused oracle requires its explicit module build above"
+      },
+      {
+        "repository": "plutuss",
+        "cwd": "/home/sho/io/plutuss",
+        "command": "CHEZSCHEMELIBDIRS=\"$PWD/src\" /home/sho/.local/bin/chez --script Test/SMT/ported/builtin-policy.ss",
+        "expectedExit": 0,
+        "purpose": "focused durable 101-row and sparse-byte policy row"
+      },
+      {
+        "repository": "plutuss",
+        "cwd": "/home/sho/io/plutuss",
+        "command": "Test/SMT/run.sh",
+        "expectedExit": 0,
+        "purpose": "full checked symbolic compiler suite"
+      },
+      {
+        "repository": "plutuss",
+        "cwd": "/home/sho/io/plutuss",
+        "command": "Test/Refine/run.sh",
+        "expectedExit": 0,
+        "purpose": "full refinement suite"
+      }
+    ],
+    "diffGate": "post-repair product diff contains only allowedChanges paths in each repository",
+    "atomicAttestationGate": "one separate attestation binds both post-repair commits, trees, worktree diffs, commands, exit codes, output digests, equality results, and independent reviews"
+  },
+  "costEvidence": {
+    "authoritative": null,
+    "missingReason": "no synchronized mainnet node, node socket, cardano-node, or cardano-cli is available",
+    "koiosCorroboration": {
+      "authorityClass": "third-party-provisional-not-authoritative",
+      "epoch": 646,
+      "tipHash": "87b97f727de6cfbe91104668dd234c53c4abc02ff14345e9fe8f935a8103739c",
+      "tipAbsoluteSlot": 193825572,
+      "vectorCount": 350,
+      "canonicalNoFinalLfSha256": "6b74a19b00bcca178a4c723c0ce871d41fc5c5a417d738798faea60930961b4e",
+      "mayBeHardCodedAsExpectedMainnetValue": false
+    },
+    "replacementGate": "capture tip and protocol parameters in one version-pinned cardano-cli session against a synchronized mainnet socket; reject wrong network, unsynchronized tip, non-350 V3 vector, wrong ParamName order, or unknown canonicalization",
+    "mismatchInvalidates": "all cost-dependent, budget, and restricting-mode results"
+  },
+  "conformanceCorpus": {
+    "deployedCommit": "ac40fae4dea9dcad51b38a9c5c48148655cb13a2",
+    "deployedConformanceTree": "afaaf59d3bd6cdb7ba1443a84e7f5bafbe40be05",
+    "candidateCommit": "77f200046d16ba7d06f396193b0dd085a5bbbedb",
+    "candidateTree": "8f684b594efa16a8c553eaba3d1621b3d0e80b40",
+    "candidateConformanceTree": "f146c0593e9a156635df24bc5e9f6b50c1652cdf",
+    "changedRows": 322,
+    "rawNameStatusSha256": "772b02ece49826fbfe61d83dc86297b69dd294626fe605379b48fc6bdcf1e030",
+    "wholeLineSortedNameStatusSha256": "ac1e9f160e1b0e6857025d3414bd4f0a918de9144069448a0a9f301013d6461c",
+    "rawNumstatSha256": "af8cc141299e4c2786a4cabe06908441ff32ca016469d736f154d1c1fd70c1d1",
+    "candidateRowsAuthoritative": false,
+    "allCandidateRowsQuarantinedOrInfrastructureOnly": true,
+    "frozenW02FileCount": 432,
+    "frozenW02ChangedPathIntersectionCount": 0,
+    "valueEmptyControlAuthority": "deployed ac40 path and blobs only",
+    "payloadVendored": false
+  },
+  "legacyCompilerDisposition": {
+    "library": "(plutuss compile)",
+    "sourcePath": "src/plutuss/compile.ss",
+    "public": true,
+    "usedByExamplesAndTools": true,
+    "internal": false,
+    "unreachable": false,
+    "refinementCertified": false,
+    "compatibilityClaimIncludesIt": false,
+    "refineFacadeImportsLegacyLibrary": false,
+    "routingEvidence": "(plutuss refine) imports refine/core, refine/syntax, and refine/backend; backend imports checked (plutuss smt compiler) paths and does not import or re-export (plutuss compile)",
+    "backendSha256": "dbce047f99caca24955255528eff2e25b3d282e81674fdf8e15d7b1f3fe6fa36",
+    "legacySourceSha256": "1fb359ca9a516c2529a5f1d62a694e725b58aab3c59c649b60cbf2268fc49756",
+    "futureCertificationRequires": "separately reviewed migration behind the same whole-AST checked preflight"
+  },
+  "preRepairBaselines": [
+    {
+      "repository": "moist",
+      "command": "lake build",
+      "exit": 0,
+      "result": "423 jobs",
+      "capturedLogSha256": "7496ed32e2d39ff83df76a95e85a63008c687894dc3546cc521c284b8ae1d769"
+    },
+    {
+      "repository": "plutuss",
+      "command": "Test/SMT/run.sh",
+      "exit": 0,
+      "capturedLogSha256": "84304a0d1f651054106fc77d965e3669c03a8e756d2bde8f1d459c160eb9c72b"
+    },
+    {
+      "repository": "plutuss",
+      "command": "Test/Refine/run.sh",
+      "exit": 0,
+      "capturedLogSha256": "425fc27cc164a74f3800e3e4e468f8bad3f8375fdb4114a545b9cb0b92c6e832"
+    }
+  ],
+  "evidenceBindings": [
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-policy.json",
+      "sha256": "a0c93bee826ebff341ee7023564f98653ae15544420fc07098a374e413a6066a",
+      "authorityClass": "truthful-pre-repair-local-policy-audit",
+      "status": "accepted-as-pre-repair-evidence"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-official-flat-order.tsv",
+      "sha256": "9accd7f5f503618cec65ec10148e740fa859ff363f6d6f70938da1371097d408",
+      "authorityClass": "derived-from-pinned-official-Flat-instance",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-flat-order-differential.tsv",
+      "sha256": "bd0b61d35899e10bee5063d9428ca74e0a8bbad9b5bd342d78daacd641d9b333",
+      "authorityClass": "mechanical-pre-repair-differential",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/builtin-flat-boundary-fixtures.tsv",
+      "sha256": "d40d8ed44d7f959d43a8cba5722fbd1f18fc155783b2a0d2797b10c3b5bb6fa2",
+      "authorityClass": "frozen-official-byte-oracle",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/conformance-delta-metadata.json",
+      "sha256": "df1563a01842cf2a9619a1ac59d36c05558cfbc5834ec3f8dde0a398973a9098",
+      "authorityClass": "reproducibility-metadata",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/conformance-delta-name-status.tsv",
+      "sha256": "d0a6e76d97b31efdcdf80d6de0a0a8b761817dfc168e7b992ccaca1f5a78efdf",
+      "authorityClass": "raw-order-path-disposition",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/conformance-delta-numstat.tsv",
+      "sha256": "0bef658a355b50fd8d8cd3b3b7f118274041d5be476b0aed74c0caf61932e269",
+      "authorityClass": "raw-order-numstat-disposition",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/scheme-source-surface.tsv",
+      "sha256": "acfcadd2455d8a3f24e6f5a04d9b6ea95666557fcec23be8dba8d7f210b5b967",
+      "authorityClass": "complete-current-Scheme-source-envelope",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/moist-source-envelope.tsv",
+      "sha256": "6ebb071e1b3cf65a51c482ec0bfb0b3da5eb4d0b58ce6e6515480a8a6fe1ad57",
+      "authorityClass": "conservative-current-Moist-source-envelope",
+      "status": "controlling"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/moist-proof-import-closure.tsv",
+      "sha256": "52f24d30d18324f46a600263c7b0f9d7400479c084bb78a69d582db4bba1e275",
+      "authorityClass": "baseline-local-import-closure",
+      "status": "pending-post-semantic-regeneration"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/moist-compound-surface.tsv",
+      "sha256": "e087dadef31bdd7d0c44a6e97ccb90ab2e3ce92bd0496a6373ef6e020b42d443",
+      "authorityClass": "lexical-discovery-only",
+      "status": "non-closure-review-seed"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/axiom-roots.txt",
+      "sha256": "3d567bf6c6399b6609d5d20f2706e1f958fd74c104a5f11e8991d35bfb52c557",
+      "authorityClass": "baseline-root-name-inventory",
+      "status": "pending-post-semantic-regeneration"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/theorem-registry.md",
+      "sha256": "611e72cfdadc91a5953e92b1e44bb2b884998444415a31139a26cbc9f7a7e226",
+      "authorityClass": "planned-name-and-schema-registry",
+      "status": "pending-before-typed-semantic-stage"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/plutus-v3-paramname-order.tsv",
+      "sha256": "110b90106afea9d887049806cb186520a521fbfdffc7353d4ccc8a5f855f39eb",
+      "authorityClass": "pinned-source-order-plus-provisional-values",
+      "status": "cost-authority-pending"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/koios-observation-metadata.json",
+      "sha256": "83313dfe2a7743ac248b87a6ae055007e6382ba866d01380f7d493a039fc4ded",
+      "authorityClass": "third-party-provisional-corroboration",
+      "status": "not-authoritative"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/koios-tip.raw.json",
+      "sha256": "b615497b1a1ae069b6dc8aee445b38ce87e7dc8a6c149eeeaa5f59189723e0d3",
+      "authorityClass": "third-party-raw-with-repository-final-LF",
+      "status": "not-authoritative"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/koios-epoch-646-params.raw.json",
+      "sha256": "5e6c54d16dc679ea5efd6612d3ed344e9954f718d729e145a01ab0d46a94fbbc",
+      "authorityClass": "third-party-raw-with-repository-final-LF",
+      "status": "not-authoritative"
+    },
+    {
+      "path": "docs/development/refinement-platform/stage0/koios-plutus-v3-vector.compact.json",
+      "sha256": "4f68dad04920c6d02a14c119c0bc2babebe3a4d858fdd57312b87239b6001e64",
+      "authorityClass": "third-party-canonical-vector-with-repository-final-LF",
+      "status": "not-authoritative"
+    }
+  ],
+  "governanceBindings": [
+    {
+      "path": "docs/development/refinement-platform/README.md",
+      "sha256": "53b41ef97d892aa6e3e25e0ffdeca2a55600b3024e40e3c224a2ef91ce1aff26"
+    },
+    {
+      "path": "docs/development/refinement-platform/IMPLEMENTATION_PROPOSAL_02.md",
+      "sha256": "ba2eb4ae9fab3e93db3fe424c134d8c87968a943efffda59d4f9cea2b0b6208f"
+    },
+    {
+      "path": "docs/development/refinement-platform/DECISIONS.md",
+      "sha256": "ba7a2dbaed1429acefc92c401b335f165a76c69120ad5c33dd6dc2d4ace94137"
+    },
+    {
+      "path": "docs/development/refinement-platform/RISKS.md",
+      "sha256": "2345ea81b938b2a150c6ae0c3f6ef5179c19143a45cd9c8871c8eb66644d9761"
+    },
+    {
+      "path": "docs/development/refinement-platform/TODO.md",
+      "sha256": "c14cbbfa4ac988fb8cf92f1367bdc96bdb147da95d953465139a982c88af9f1c"
+    },
+    {
+      "path": "docs/development/refinement-platform/VALIDATION_LEDGER.md",
+      "sha256": "871d221ff568fb0a7ee079f009d10dd414b510954fe7ce5efde5c751457a1b31"
+    },
+    {
+      "path": "docs/development/refinement-platform/research/STAGE0_PRODUCTION_PROFILE_EVIDENCE.md",
+      "sha256": "5fd765edaca56267652c103b14ea0bbf7ad16951060ca1914ec20e6d17b1dc64"
+    },
+    {
+      "path": "docs/development/refinement-platform/reviews/STAGE_0_EVIDENCE_AUDIT.md",
+      "sha256": "9c0761a361e6d727abadb576b68b31c9d462bb70dde7f6e8c55162d422ff7d95"
+    }
+  ],
+  "pendingItems": [
+    {
+      "id": "authoritative-mainnet-cost-capture",
+      "blocks": "original Stage 0, R-020 closure, all cost/budget/restricting/release claims"
+    },
+    {
+      "id": "typed-semantic-theorem-registry-completion",
+      "blocks": "recursive typed-constant, whole-AST preflight, proof, and symbolic stages"
+    },
+    {
+      "id": "normalized-theorem-statements-axioms-and-declaration-closure",
+      "blocks": "proof checkpoint and compatibility attestation"
+    },
+    {
+      "id": "candidate-corpus-adoption",
+      "blocks": "using any 77f expected result as authority; current rows remain quarantined"
+    },
+    {
+      "id": "official-flat-mapping-repair-and-paired-attestation",
+      "blocks": "R-023 closure and use of either local Flat codec as an artifact oracle"
+    }
+  ]
+}

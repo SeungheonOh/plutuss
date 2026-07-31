@@ -275,6 +275,211 @@ SAT model text is retained as a copied diagnostic string. The current
 implementation does not decode arbitrary models or replay them through the
 concrete CEK, so reports must not call them replayed executable witnesses.
 
+### Workflow composition
+
+Real contracts split protocol behavior across validators, minting policies,
+order handlers, and state transitions. `(plutuss refine)` composes their
+existing descriptors without introducing a second contract language:
+
+- `make-refinement-invariant-bundle` gives a nonempty ordered predicate
+  inventory a name;
+- `compose-refinement-invariant-bundles` concatenates nonoverlapping
+  inventories in component order;
+- `make-refinement-invariant-use` assigns a bundle to exactly one of
+  `requires`, `ensures`, or `errors-when`;
+- `make-refinement-case` binds those uses to one existing refined definition;
+  and
+- `make-refinement-workflow` groups at least two cases for all-case
+  verification with one shared verifier.
+
+The included
+[treasury workflow](../example-refinement-workflow.ss) is a decoded scalar
+preparation/commit kernel, and the
+[batched-order workflow](../example-refinement-batched-order.ss) is a decoded
+route/settlement kernel with explicit interface entailment. They are not
+deployable Cardano validators. An enclosing production contract must still
+authenticate and validate datum, redeemer, and `ScriptContext` shapes; signer
+or role authorization; input/output `Value`; continuing outputs; token
+mint/burn policy; datum evolution; index resolution; and the complete state
+transition. Workflow composition and interface entailment do not infer or
+silently discharge those ledger conditions.
+
+`#:returns` is a binding and result-kind declaration, not a predicate phase.
+The three accepted phases are therefore intentionally exhaustive.
+
+Bundles store exact sealed predicate descriptor identities. Fingerprints and
+names are diagnostic only. Empty or invalid inventories, duplicate predicates,
+overlapping composed parents, and one public predicate or bundle name mapped to
+different descriptor identities in a transitive case/workflow graph are
+rejected.
+
+At case construction, the implementation derives the predicate identities from
+the definition's actual requirement clauses, postcondition clauses, and
+optional error clause. For each phase, the declared bundle and derived
+inventory must contain exactly the same identities in both directions.
+Repeated applications of one predicate are stably deduplicated only for this
+coverage check; every original clause application, argument, and backend
+obligation remains in the definition and is still verified. Invariant uses are
+stored in canonical `requires`, `ensures`, `errors-when` order.
+
+Workflows reject duplicate case names, duplicate definition descriptor
+identities, and ambiguous bundle-name mappings across cases. Verification is an
+explicit left-to-right traversal that does not short-circuit, so every case
+produces a sealed child result. Aggregate status takes the first present value
+in this conservative order:
+
+```text
+invalid > counterexample > dependency-failed >
+inconclusive > vacuous > verified
+```
+
+The counterexample-before-dependency rule preserves a definite witnessed
+violation when a separate case cannot establish a dependency. It does not turn
+either status into success.
+
+### Explicit interface entailment
+
+A workflow inventories and verifies cases independently. An interface
+entailment adds one checked producer-to-consumer formula without inferring
+relationships from names, fingerprints, predicate identity, or bundle
+membership:
+
+```scheme
+(define handoff
+  (make-refinement-interface-entailment
+   'state-handoff
+   workflow
+   produce-state-case
+   consume-state-case
+   '((state . next-state)
+     (config . config))))
+
+(define verifier (make-refinement-verifier))
+(define workflow-result
+  (verify-refinement-workflow workflow verifier))
+(define handoff-result
+  (verify-refinement-interface-entailment
+   handoff workflow-result verifier))
+```
+
+Version 1 intentionally requires distinct source and target cases and
+definitions. It therefore does not express self-loop or same-case invariant
+preservation. That useful but different proof shape needs a separately
+reviewed extension; this is a product-scope boundary, not a claim that
+soundness inherently requires different validators.
+
+The wiring is a target-to-source association list. Construction requires exact
+source and target case identities in the exact workflow, distinct endpoint
+definitions, a total source with at least one postcondition, and a target with
+at least one precondition. Every target input must occur exactly once. Each
+right-hand side must be a distinct source input or the source result, at least
+one must be the result, and both bindings must have the same concrete non-`any`
+kind. Stored wiring is canonicalized to target declaration order. Version 1
+does not accept constants, projections, arbitrary expressions, or duplicated
+source slots.
+
+For source inputs `Γs`, source result `r`, and wiring `w`, the bridge checks:
+
+```text
+domain:      K(Γs, r) ∧ source-requires(Γs) ∧ source-ensures(Γs, r)
+non-vacuity: exists Γs, r. domain
+entailment:  forall Γs, r. domain => target-requires[w](Γs, r)
+```
+
+The implementation creates a private total Unit definition and sends it
+through the existing refinement verifier. Its inputs are the source inputs
+followed by the source result. Its requirements preserve every source
+requirement then every source postcondition occurrence in order. Its
+postconditions preserve every target requirement occurrence in order.
+
+Wiring is lexical rather than textual. For target inputs `t1 ... tn`, wired
+source slots `s1 ... sn`, and each original target clause argument `a`, the
+bridge constructs:
+
+```text
+(lambda t1 ... tn. a) s1 ... sn
+```
+
+The source variables are application operands outside the target binders.
+Nested lambdas in `a` therefore cannot capture them, including when names
+collide. Core constructors recheck the resulting UPLC terms and clause scopes.
+
+Verification requires the exact workflow-verification descriptor and retrieves
+the exact sealed source and target results from it. The synthetic bridge is
+always verified; component status does not short-circuit another component.
+The combined status applies the existing precedence to source, target, and
+bridge:
+
+```text
+invalid > counterexample > dependency-failed >
+inconclusive > vacuous > verified
+```
+
+The bridge's actual `non-vacuity` result remains observable. A non-frontier SAT
+violation originating in the synthesized target consequent is an
+`interface-gap-model`: values satisfy the declared source interface but fail
+the wired target precondition. A SAT totality or kind model originating in a
+copied source assumption is instead an
+`interface-assumption-invalid-model`; it shows that the declared antecedent is
+ill-defined for some values, not that an admitted-domain value fails the
+target. Both retain raw backend status, and neither is a source execution,
+Cardano transaction, or replayed CEK counterexample. An empty bridge domain is
+reported as such and never promoted by the wrapper. The current missing
+production symbolic-coverage theorem keeps otherwise discharged or empty
+bridges `inconclusive`.
+
+Interface evidence uses subject `interface-entailment` and scope
+`contract-interface-only`. It contains the exact endpoints and wiring, all
+source, target, and bridge obligations, component statuses, the bridge-domain
+result, obligation origins, model roles, and explicit nonclaims. Only an
+aggregate `verified` status would establish the listed logical predicate
+entailment. No evidence status establishes cross-validator execution, UTxO
+continuity, value or token conservation, `ScriptContext` facts, artifact
+identity, concrete CEK replay, or liveness.
+
+### Canonical evidence
+
+The legacy `refinement-report` and `display-refinement-report` behavior is
+unchanged. Additive machine-readable diagnostics accept either a definition
+verification, workflow verification, or interface-entailment verification:
+
+```scheme
+(refinement-evidence-sexp verification)
+(refinement-evidence-string verification)
+(write-refinement-evidence verification)
+(write-refinement-evidence verification output-port)
+```
+
+The result is a canonical `plutuss-refinement-evidence` S-expression with
+schema version 1, fixed field order, conservative claim, limitations, and every
+case and obligation in verification order. A definition has `backend-status`
+with status origin `refinement-backend`. A workflow has `aggregate-status`,
+status origin `workflow-aggregation`, verification scope
+`independent-case-aggregation`, ordered `case-statuses`, and fixed-order status
+counts. Case verification does not prove a cross-case state-transition theorem;
+that limitation remains explicit.
+`refinement-evidence-string` uses Scheme `write` and exactly one trailing
+newline. Repeated calls over the same sealed result are byte-identical.
+This is not a cross-run reproducibility claim: solver configuration, identity,
+and model formatting are not bound by the result.
+
+Each `fingerprint` is the diagnostic content identifier of the referenced
+definition, case, bundle, or workflow descriptor and is accompanied by
+`fingerprint-kind diagnostic-fnv1a-64-noncryptographic`. It is not an identity
+or digest of the evidence, verification result, solver execution, proof,
+security claim, concrete replay, or deployable artifact.
+
+Executable checked-query objects are never serialized. Copied SAT model text is
+included with an obligation-level role: `domain-witness-model`,
+`frontier-model`, `violation-model`, or the defensive
+`unclassified-model`. An absent model has role `none`. A violation model has
+replay status `not-run`, and limitations state that the model was not decoded
+or replayed. A mixed workflow reports `mixed-case-outcomes-see-cases`; if any
+child retains a violation model, top-level replay is still `not-run` even when
+the aggregate status is `invalid`. The evidence also states that solver
+identity was not recorded and artifact identity was not bound, instead of
+manufacturing either provenance claim.
+
 ## Exact obligation pipeline
 
 For each function, the backend currently performs these checks:
@@ -334,8 +539,14 @@ src/plutuss/refine/backend.ss
     exact checked queries, effects, caching, solver orchestration, and the
     private constructors for opaque verification results
 
+src/plutuss/refine/workflow.ss
+    named predicate inventories, exact phase coverage, multi-case verification
+
+src/plutuss/refine/interface-entailment.ss
+    explicit producer-to-consumer wiring and checked interface entailment
+
 src/plutuss/refine/diagnostics.ss
-    read-only report formatting over verifier-produced results
+    legacy reports and canonical S-expression evidence over sealed results
 
 src/plutuss/refine.ss
     narrow public facade; no legacy exports
@@ -365,6 +576,10 @@ The dedicated suite covers:
   nested higher-order constructor rejection;
 - opaque checked-query reflection attacks; and
 - attempted verification-result forgery through implementation sublibraries;
+- exact workflow inventory coverage, ambiguity rejection, conservative status
+  aggregation, and complete canonical evidence without query serialization;
+- capture-safe explicit interface wiring, source-domain non-vacuity, and
+  same-predicate old/result swap falsification;
 - the complete public-kind declaration/result-guard matrix through Z3; and
 - the complete pre-existing ground/symbolic builtin compiler matrix.
 
@@ -374,6 +589,8 @@ Run:
 Test/Refine/run.sh
 Test/SMT/run.sh
 chez --script example-refinement.ss
+chez --script example-refinement-workflow.ss
+chez --script example-refinement-batched-order.ss
 ```
 
 Lean builds must be limited to eight cores in this workspace:
@@ -400,6 +617,8 @@ flock /tmp/moist-lean-build.lock \
 | 11 | Add model decoding/replay, differential fuzzing, and broader all-kind refinement matrices | Planned QA |
 | 12 | Design certificate-backed modular summaries | Future; no shipped syntax |
 | 13 | Design a separate well-founded structural-recursion proof rule | Future; no shipped syntax |
+| 14 | Add exact-identity invariant bundles, multi-contract workflows, and canonical evidence | Implemented |
+| 15 | Add explicit, capture-safe producer-to-consumer interface entailment | Implemented, coverage-gated |
 
 Stages 12 and 13 must not be implemented as unproved uninterpreted summaries or
 silent exact fallbacks. Until their proof-composition rules exist, exact calls

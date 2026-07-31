@@ -1,0 +1,90 @@
+{
+  "schema": "plutuss-stage0-conformance-delta",
+  "schema_version": 1,
+  "git_version": "2.53.0",
+  "repository": "plutus",
+  "deployed_release_tag_commit": "ac40fae4dea9dcad51b38a9c5c48148655cb13a2",
+  "deployed_source_tree": "06ecf914b4a9ac66b3c8c932f7c65eaf60a01311",
+  "deployed_conformance_tree": "afaaf59d3bd6cdb7ba1443a84e7f5bafbe40be05",
+  "candidate_commit": "77f200046d16ba7d06f396193b0dd085a5bbbedb",
+  "candidate_tree": "8f684b594efa16a8c553eaba3d1621b3d0e80b40",
+  "candidate_conformance_tree": "f146c0593e9a156635df24bc5e9f6b50c1652cdf",
+  "pathspec": "plutus-conformance",
+  "commands": {
+    "name_status": "LC_ALL=C git -C plutus -c core.quotepath=true diff --no-ext-diff --no-textconv --name-status --find-renames=50% ac40fae4dea9dcad51b38a9c5c48148655cb13a2..77f200046d16ba7d06f396193b0dd085a5bbbedb -- plutus-conformance",
+    "numstat": "LC_ALL=C git -C plutus -c core.quotepath=true diff --no-ext-diff --no-textconv --numstat --find-renames=50% ac40fae4dea9dcad51b38a9c5c48148655cb13a2..77f200046d16ba7d06f396193b0dd085a5bbbedb -- plutus-conformance",
+    "full_diff_digest_only": "LC_ALL=C git -C plutus -c core.quotepath=true diff --no-ext-diff --no-textconv --binary --full-index --find-renames=50% ac40fae4dea9dcad51b38a9c5c48148655cb13a2..77f200046d16ba7d06f396193b0dd085a5bbbedb -- plutus-conformance"
+  },
+  "raw_evidence": {
+    "name_status_rows": 322,
+    "name_status_bytes": 43364,
+    "name_status_sha256": "772b02ece49826fbfe61d83dc86297b69dd294626fe605379b48fc6bdcf1e030",
+    "name_status_whole_line_sorted_sha256": "ac1e9f160e1b0e6857025d3414bd4f0a918de9144069448a0a9f301013d6461c",
+    "numstat_rows": 322,
+    "numstat_bytes": 42835,
+    "numstat_sha256": "af8cc141299e4c2786a4cabe06908441ff32ca016469d736f154d1c1fd70c1d1",
+    "full_binary_diff_stored": false,
+    "full_binary_diff_bytes": 602677,
+    "full_binary_diff_sha256": "72d531231a91f5345ffa54350e2200d3dcc7989d1720ee4948ad07cbef325552"
+  },
+  "stored_evidence": {
+    "name_status_disposition_path": "docs/development/refinement-platform/stage0/conformance-delta-name-status.tsv",
+    "name_status_disposition_rows_excluding_header": 322,
+    "name_status_disposition_bytes": 104937,
+    "name_status_disposition_sha256": "d0a6e76d97b31efdcdf80d6de0a0a8b761817dfc168e7b992ccaca1f5a78efdf",
+    "numstat_path": "docs/development/refinement-platform/stage0/conformance-delta-numstat.tsv",
+    "numstat_rows_excluding_header": 322,
+    "numstat_bytes": 68185,
+    "numstat_sha256": "0bef658a355b50fd8d8cd3b3b7f118274041d5be476b0aed74c0caf61932e269"
+  },
+  "summary": {
+    "added": 17,
+    "deleted": 5,
+    "modified": 281,
+    "renamed": 19,
+    "rename_similarity_counts": {
+      "050": 1,
+      "065": 1,
+      "077": 1,
+      "087": 2,
+      "100": 14
+    },
+    "insertions": 2468,
+    "deletions": 1440
+  },
+  "category_counts": {
+    "bls12-381-corpus-delta": 274,
+    "value-constant-corpus-delta": 45,
+    "valueContains-unsupported-corpus-delta": 1,
+    "conformance-infrastructure": 2
+  },
+  "category_numstat": {
+    "bls12-381-corpus-delta": {
+      "insertions": 2281,
+      "deletions": 1365
+    },
+    "value-constant-corpus-delta": {
+      "insertions": 141,
+      "deletions": 39
+    },
+    "valueContains-unsupported-corpus-delta": {
+      "insertions": 1,
+      "deletions": 1
+    },
+    "conformance-infrastructure": {
+      "insertions": 45,
+      "deletions": 35
+    }
+  },
+  "authority": {
+    "expected_result_authority": "deployed Plutus 1.63 shared source tree through the ac40 release-tag path",
+    "candidate_use": "differential and future-fixture input only",
+    "candidate_may_override_deployed_expected_results": false,
+    "payload_vendored": false
+  },
+  "canonicalization": {
+    "raw_git_outputs": "Git emission order, core.quotepath=true, UTF-8 bytes, TAB field separators, LF record terminators including final LF, no sorting",
+    "stored_tsv": "one ASCII header, raw Git row order, decimal one-based row number, TAB fields, LF including final LF",
+    "duplicate_paths": "renames preserve both path_before and path_after; no path is inferred from brace-form numstat display"
+  }
+}

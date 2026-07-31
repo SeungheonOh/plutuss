@@ -330,6 +330,103 @@ There is deliberately no call mode. Contract summaries and structural
 induction require a separate certificate-composition design and are not
 silently approximated by the shipped API.
 
+### Multi-contract refinement workflows
+
+Production Cardano applications normally coordinate several validators or
+policy stages. Named invariant bundles let those definitions share one
+auditable predicate inventory without changing their clauses or symbolic
+meaning:
+
+```scheme
+(define counts
+  (make-refinement-invariant-bundle 'counts (list non-negative?)))
+(define limits
+  (make-refinement-invariant-bundle 'limits (list positive?)))
+(define treasury-inputs
+  (compose-refinement-invariant-bundles
+   'treasury-inputs (list counts limits)))
+
+(define authorize-case
+  (make-refinement-case
+   'authorize-batch treasury-batch-decision
+   (list
+    (make-refinement-invariant-use 'requires treasury-inputs)
+    (make-refinement-invariant-use 'ensures treasury-decision))))
+
+(define workflow
+  (make-refinement-workflow
+   'treasury-batch (list authorize-case commit-case)))
+(define workflow-result (verify-refinement-workflow workflow))
+```
+
+A bundle contains exact existing predicate descriptor identities, not labels,
+instantiated clauses, or replacement theorems. Case construction checks
+two-way identity coverage against the bound definition's `#:requires`,
+`#:ensures`, and `#:errors-when` predicates. Clause arguments and repeated
+applications remain owned and verified by that definition. Composition is
+ordered and rejects empty inventories, overlaps, duplicate identities, and
+ambiguous name reuse.
+
+A workflow has at least two uniquely named cases targeting distinct definition
+descriptors. It verifies every case, left to right, through one shared verifier.
+Its conservative aggregate order is `invalid`, `counterexample`,
+`dependency-failed`, `inconclusive`, `vacuous`, then `verified`; a witnessed
+violation therefore remains visible even if another case has a dependency
+failure.
+
+An explicit interface entailment can check one producer-to-consumer handoff:
+
+```scheme
+(define state-handoff
+  (make-refinement-interface-entailment
+   'state-handoff workflow produce-state-case consume-state-case
+   '((state . next-state)
+     (config . config))))
+
+(define verifier (make-refinement-verifier))
+(define workflow-result
+  (verify-refinement-workflow workflow verifier))
+(define handoff-result
+  (verify-refinement-interface-entailment
+   state-handoff workflow-result verifier))
+```
+
+The association list maps every consumer input to one distinct producer input
+or result, in exact declared kinds, and must use the producer result.
+The generated obligation asks whether the producer's declared pre/post
+interface entails the wired consumer preconditions; only a `verified` result
+would establish that limited claim. Wiring is applied lexically, so nested
+target lambdas cannot capture producer variables. Source, target, and synthetic
+bridge results remain separate in evidence, and a bridge counterexample is
+labeled an unreplayed `interface-gap-model` only when it originates in the
+wired target consequent. A source-assumption totality failure is instead an
+`interface-assumption-invalid-model` and makes no entailment conclusion.
+
+Version 1 requires distinct source and target cases. Self-loop or same-case
+invariant preservation is outside this cross-interface feature and needs a
+separately reviewed extension.
+
+This logical predicate entailment does not establish validator execution, UTxO
+continuity, value or token conservation, `ScriptContext` facts, artifact
+identity, concrete CEK replay, or liveness. Those properties must be explicit
+in separately justified models. Until the production symbolic-coverage theorem
+lands, an otherwise discharged bridge remains honestly `inconclusive`.
+
+`refinement-evidence-sexp`, `refinement-evidence-string`, and
+`write-refinement-evidence` provide a canonical S-expression containing every
+case, obligation, retained model, and limitation. Repeated serialization of
+the same sealed result is byte-identical; solver output is not bound, so this
+does not claim cross-run reproducibility. Queries are never serialized.
+Definition evidence labels its `backend-status`; workflow evidence separately
+labels its `aggregate-status`, ordered case statuses, and independent-case
+scope. Counterexample models are distinguished from input-domain witness
+models, labeled `violation-model`, and given replay status `not-run`; no
+cross-case theorem, artifact, or concrete-CEK provenance is invented. An
+evidence `fingerprint` is only its subject descriptor's diagnostic,
+non-cryptographic FNV-1a content identifier, not an identity or digest of the
+solver run, proof, evidence, security claim, or deployable artifact. The
+existing human `refinement-report` is unchanged.
+
 Descriptors and verification results are sealed immutable records, and only
 the verifier owns result constructors. Checked SMT artifacts are also sealed
 and opaque, so record reflection cannot recover
@@ -337,12 +434,23 @@ and mutate the solver text after validation. `refined-function-term` and
 `refined-apply` return ordinary UPLC for deployment through the normal DSL/CEK
 path.
 
+The Cardano-shaped executable examples remain decoded scalar kernels:
+[the treasury workflow](example-refinement-workflow.ss) demonstrates
+independent preparation/commit cases with an exact rejection partition, while
+[the batched-order workflow](example-refinement-batched-order.ss) demonstrates
+explicit route-interface entailment and a semantically swapped credential
+wiring. They assume that an enclosing validator already decoded and
+authenticated their fields; neither script models `ScriptContext`, Cardano
+`Value`, UTxO continuity, or deployed validators.
+
 See [docs/REFINEMENT_TYPES.md](docs/REFINEMENT_TYPES.md) for the complete
 semantic contract, implementation plan, obligation matrix, limitations, and
-test strategy. Run the executable example and dedicated tests with:
+test strategy. Run the executable examples and dedicated tests with:
 
 ```sh
 chez --script example-refinement.ss
+chez --script example-refinement-workflow.ss
+chez --script example-refinement-batched-order.ss
 Test/Refine/run.sh
 ```
 

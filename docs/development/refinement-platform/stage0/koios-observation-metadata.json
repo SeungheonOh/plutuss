@@ -1,0 +1,36 @@
+{
+  "status": "provisional-third-party-not-authoritative",
+  "source": "Koios mainnet REST API",
+  "endpoints": {
+    "tip": "https://api.koios.rest/api/v1/tip",
+    "epoch_params": "https://api.koios.rest/api/v1/epoch_params?_epoch_no=646"
+  },
+  "fetched_start_utc": "2026-07-30T06:11:11Z",
+  "fetched_after_tip_utc": "2026-07-30T06:11:11Z",
+  "fetched_end_utc": "2026-07-30T06:11:12Z",
+  "tip": {
+    "hash": "87b97f727de6cfbe91104668dd234c53c4abc02ff14345e9fe8f935a8103739c",
+    "epoch_no": 646,
+    "era": "Conway",
+    "abs_slot": 193825572,
+    "epoch_slot": 116772,
+    "block_height": 13743250,
+    "block_no": 13743250,
+    "block_time": 1785391863
+  },
+  "epoch": 646,
+  "protocol_major": 11,
+  "protocol_minor": 0,
+  "tip_raw_sha256": "9010402d18b6e4c8b7f15c8300d96fc0008dae7f24a41a615a03825106f2e19e",
+  "tip_raw_bytes": 216,
+  "epoch_params_raw_sha256": "ca516bc181a8c2fd6ada046f466812a8b06c151c0da62d3048bb960c4d466571",
+  "epoch_params_raw_bytes": 7144,
+  "vector_count": 350,
+  "vector_compact_no_final_lf_bytes": 1589,
+  "vector_compact_no_final_lf_sha256": "6b74a19b00bcca178a4c723c0ce871d41fc5c5a417d738798faea60930961b4e",
+  "vector_compact_with_final_lf_sha256": "4f68dad04920c6d02a14c119c0bc2babebe3a4d858fdd57312b87239b6001e64",
+  "canonicalization": "JSON array of base-10 integers, comma separators, no spaces, UTF-8, no final LF",
+  "artifact_note": "Raw response/vector artifacts add one repository LF. Remove exactly that final LF to reconstruct and verify the recorded source/no-LF digests.",
+  "release_eligible": false,
+  "authoritative_synced_node_capture_present": false
+}

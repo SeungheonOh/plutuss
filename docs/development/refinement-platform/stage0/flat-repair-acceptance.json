@@ -1,0 +1,65 @@
+{
+  "schema": "plutuss-stage0-flat-repair-acceptance",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T07:39:02Z",
+  "recordStatus": "paired-accepted-nonrelease",
+  "releaseEligible": false,
+  "originalStage0Complete": false,
+  "authoritativeCostEvidencePresent": false,
+  "risksRemainingOpen": [
+    "R-020",
+    "R-023"
+  ],
+  "authorizedScope": "official-flat-builtin-mapping-repair",
+  "reviewedRecords": {
+    "checkpointManifestPath": "docs/development/refinement-platform/stage0/checkpoint-manifest.json",
+    "checkpointManifestSha256": "2bf2f6c0346eb6fa223cb18d1d6c26edb9c7ef24edf60fc1fa39db6d74db5cfd",
+    "pairedAttestationPath": "docs/development/refinement-platform/stage0/flat-repair-attestation.json",
+    "pairedAttestationSha256": "1cafaff419e65be16f495937ba2d5390a78858389e60ebeb8afa01ab9c70c822",
+    "recordsRemainImmutable": true
+  },
+  "reviewers": [
+    {
+      "identity": "/root/research_lead",
+      "role": "independent-research-review",
+      "verdict": "ACCEPT",
+      "reviewedAttestationSha256": "1cafaff419e65be16f495937ba2d5390a78858389e60ebeb8afa01ab9c70c822",
+      "reviewedCheckpointManifestSha256": "2bf2f6c0346eb6fa223cb18d1d6c26edb9c7ef24edf60fc1fa39db6d74db5cfd",
+      "blockingDefects": []
+    },
+    {
+      "identity": "/root/adversarial_lead",
+      "role": "independent-adversarial-review",
+      "verdict": "ACCEPT",
+      "reviewedAttestationSha256": "1cafaff419e65be16f495937ba2d5390a78858389e60ebeb8afa01ab9c70c822",
+      "reviewedCheckpointManifestSha256": "2bf2f6c0346eb6fa223cb18d1d6c26edb9c7ef24edf60fc1fa39db6d74db5cfd",
+      "blockingDefects": []
+    }
+  ],
+  "acceptedPair": {
+    "atomic": true,
+    "schemeHalfAcceptedIndependently": false,
+    "moistHalfAcceptedIndependently": false,
+    "plutussProductPatchSha256": "332e8bd27dfd722a7391185bbe960377b821c962cabd11c481936b71c900fc0c",
+    "moistProductPatchSha256": "b239c9512d08540328c7c770ab8749035d4818756a037defc4763e608d884bfe",
+    "postRepairPolicySha256": "cc5339acd33e741300a8d76046ea6b30435073efbf164ffd6f31fb644d8cce51",
+    "postRepairDifferentialSha256": "a3013a8f17fe7392ee3e7d1c55a2311c3f1ba04f7264d20b697afc5b2c9214f1",
+    "officialFlatRowCount": 101,
+    "sparseFixtureCount": 7,
+    "schemeMismatchIndices": [],
+    "moistEncodeMismatchIndices": [],
+    "moistDecodeMismatchIndices": [],
+    "supportedCount": 65,
+    "unsupportedCount": 36,
+    "batch6SupportedCount": 5,
+    "batch6UnsupportedCount": 9,
+    "allExecutableGatesPassed": true
+  },
+  "negativeAssertions": {
+    "stage0OrW02Completed": false,
+    "costOrBudgetEvidenceAdded": false,
+    "semanticOrProofCheckpointAuthorized": false,
+    "compatibilityStableProductionOrReleaseClaim": false,
+    "commitMergeOrPublicationPerformed": false
+  }
+}

@@ -1,0 +1,363 @@
+{
+  "schema": "plutuss-stage1-moist-concrete-denotational-checkpoint-ingress-closure-erratum",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T10:42:38Z",
+  "recordStatus": "documentation-only-dual-review-candidate",
+  "scopeId": "moist-recursively-typed-constants-concrete-denotation-public-ingress-closure",
+  "implementationAuthorized": false,
+  "activationCondition": "a separate acceptance record must bind the exact SHA-256 of this erratum and record ACCEPT verdicts from both /root/research_lead and /root/adversarial_lead",
+  "implementationAccepted": false,
+  "mergeEligible": false,
+  "releaseEligible": false,
+  "compatibilityClaim": false,
+  "stableOrProductionClaim": false,
+  "authoritativeCostEvidencePresent": false,
+  "canonicalization": {
+    "encoding": "UTF-8",
+    "format": "JSON with two-space indentation and key order as written",
+    "finalNewline": true,
+    "duplicateKeysRejected": true,
+    "selfDigestExcluded": true,
+    "postCorrectionTestDigestExcluded": true
+  },
+  "immutableAuthorityBindings": {
+    "manifest": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-manifest.json",
+      "sha256": "1176b0824bcfe86fa29a53a9b8c6e63b00a558f4acf5f857aa2ff91d9ac3c5a7"
+    },
+    "preCodeAcceptance": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-acceptance.json",
+      "sha256": "d23cd20b7308f8833d2fdcffd285ca51ed526a24d6d2f10b73a85587a3cb0be4"
+    },
+    "gateErratum": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-gate-erratum.json",
+      "sha256": "6ec97188a07d7e1b5cd3274b418507ae9c2cbd6c515b227a0652e93b12584e8b"
+    },
+    "gateErratumAcceptance": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-gate-erratum-acceptance.json",
+      "sha256": "77124d95f3879ea9b5a379eda3e3c9333fd995b57a99ee6f21578c738cdebc90"
+    },
+    "readme": {
+      "path": "docs/development/refinement-platform/stage1/README.md",
+      "sha256": "9bcc77fee04c6a65eeec16aafeb0e51d7a4f96f0010b39e08aa2fed30b992c25"
+    },
+    "consumerInventory": {
+      "path": "docs/development/refinement-platform/stage1/concrete-consumer-inventory.tsv",
+      "sha256": "10320c5260ca34286da3468d2370a892ff84c98960050e4f14f227b0729f2993"
+    },
+    "protectedPrompt": {
+      "path": "Jul30Prompt.md",
+      "sha256": "5882fea2a3d24d60c800382f3d9092e2ab60a3efa707be1614b8401bba3eaaaa"
+    },
+    "allBoundDocumentsRemainByteExact": true,
+    "thisRecordIsAdditiveAndDoesNotRewriteAnyPredecessor": true
+  },
+  "boundEnvironment": {
+    "lakefile": {
+      "path": "lakefile.lean",
+      "sha256": "1fa3c2fa6efb30b153f680d2f1bddfd4faa740b23ff0cf7d42c6d9f4cb4adbd9"
+    },
+    "leanToolchain": {
+      "path": "lean-toolchain",
+      "sha256": "5de3d9f85c0c50481964e21c3b6bbfd044f46ab1d15436bf84974d6718eb0398",
+      "contents": "4.24.0"
+    },
+    "leanVersion": "Lean 4.24.0, commit 797c613eb9b6d4ec95db23e3e00af9ac6657f24b",
+    "lakeVersion": "Lake 5.0.0-src+797c613"
+  },
+  "rejectedCandidateBoundary": {
+    "repository": "moist",
+    "worktree": "/home/sho/io/wip/moist-stage1-concrete-denotational",
+    "branch": "codex/stage1-concrete-denotational",
+    "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+    "porcelainV1NulSha256": "d38573fc54b8d7d4a7c2cb322c99fb8a635a87b7c4a66ea99d04f64b7f7219d0",
+    "trackedWorkingDiffSha256": "e6e0ca9b7a623feb767a86679e0e700bf51b289dab163a46384167344a49db44",
+    "allowedPathAndSha256Aggregate": "6c57ede7a21d6ab4807a57bb3e24e8144aa9e311b453a8c57f9be95840b3f078",
+    "typedConstConcreteSha256": "16f9734a62927f061bd97a333d50a89f5ed03023939d73d204db75e8442ccf22",
+    "rejectionReason": "the focused gates passed but the immutable mandatory public-ingress semantic closure and source-wiring assertions were structurally absent",
+    "allOtherReviewedGatesPassed": true,
+    "noImplementationAcceptanceFollows": true,
+    "productAndTestBytesRemainFrozenPendingActivation": true
+  },
+  "frozenSourceSha256": {
+    "Moist/CEK/Builtins.lean": "be3cc4a745e7b31891cb0e77b285d740a23c9e72be997629da0e4568ccb044f7",
+    "Moist/CEK/Machine.lean": "c6d1564180612e9dd23b99c396ec071a9f61e9f908bfe3ae19222c55f21beab3",
+    "Moist/CEK/Readback.lean": "7428ed672763b92b6204c574e00559d6bd8046893008606b39d4052501bc342f",
+    "Moist/CEK/UplcParser.lean": "684777d82d269ca2240a57f8831cd29c9ca8723ba45d4a6ee15402be3efe1a83",
+    "Moist/MIR/Analysis.lean": "0bdcecaa05b03c6f3de9d8f32a975842f0737f9f4e9a4bb53dbcc435dcf90d4c",
+    "Moist/MIR/Pretty.lean": "283635c2f66b7f89592b27a5195b8629748caeafd223bbea2cec3ef5b53714a1",
+    "Moist/Onchain/Compile.lean": "935af87734b0449fb9862bbcbd89a42c689ce9611e610da8bcd276bf7b5d61ed",
+    "Moist/Onchain/ToExpr.lean": "3890ed5e6b2a711882f612337e70ad37e5376f1e804009a84afc3b641bbe6dda",
+    "Moist/Onchain/Translate.lean": "74430a7c1e6e48278268690c8eb48426c524c02cde3092c3950c39398ddee258",
+    "Moist/Plutus/DecidableEq.lean": "53b87804264c9366c5ad689cb21bdbaf7141eabcf56abc7ced6ff1f799259100",
+    "Moist/Plutus/Decode.lean": "381b86966d30f6225861741911f1e33ec2acafdd11d4d22e271e8fffe30a98ff",
+    "Moist/Plutus/Encode.lean": "063af63897347689a9d56c042b2073faa757579fc706ef68206e5ba713b72861",
+    "Moist/Plutus/Eval.lean": "a6de43c4c5642afa29bae860b2c6520e51b847fad67b4987ca79ca029eefea10",
+    "Moist/Plutus/Moist.lean": "fe94d87f8b26b0bf63ad6cb3fbd931d468d94afb47eda6ff64ee259271d807a0",
+    "Moist/Plutus/Pretty.lean": "12e5f3536adcebfcf980f0bf4e0d66326b77c6dfca63dc42016ba1807a6e84e0",
+    "Moist/Plutus/PrettyHuman.lean": "d610fb894bd80d32c83b52127fcc7dd93e5d1799cece394cfac52501d6ba0c39",
+    "Moist/Plutus/Term.lean": "257e317f0d279cfd13a41788ca0111cb9ac21eb1afbad787b909384620c6fa9e",
+    "Moist/Ptah/Compile.lean": "e6b9331f4b050e041e775fffd7dee40935acfcfef99dd71563fabfb9996749a2"
+  },
+  "frozenTestAndHelperSha256": {
+    "Test/Onchain/CompileFvt.lean": "4ed02465ddccf380d010b5e46cdb9b705beec457ddddf03e7d1781abfc838644",
+    "Test/Plutus/FlatBuiltinOrder.lean": "4c252048ebd9f8081e32dae32aca225fd8ffa74adc38cd793db2154afd4d9b0b",
+    "Test/Plutus/TypedConstConcrete.lean": "16f9734a62927f061bd97a333d50a89f5ed03023939d73d204db75e8442ccf22",
+    "Test/CEK/Conformance.lean": "617087980d76536d15b873f3cf7a55c08b2dddaa2a1bec6d992917fc4a9215da"
+  },
+  "sharedCheckoutPreservation": {
+    "path": "/home/sho/io/wip/moist",
+    "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+    "headTree": "26197106ca453a5c5061989e11477c67fd2bdfa0",
+    "porcelainV1NulSha256": "29b4a5e25d53073a30c5c6eb7b42f9311e7cddab3570a2ffdc146531a63bb923",
+    "indexEntryAggregateSha256": "0d1f991a93c594b06639d2d5a110001e6f6f30b8f5bb4f8fc178cb797ae7d76e",
+    "trackedWorkingDiffSha256": "c3f2ca39c8940c97d59a310796cc5e754431e719cc1d23a26de464aa4f2ccd55",
+    "untrackedRelativePathTabSha256Aggregate": "4dd3f08de36740b5fe6c5bcb354b456e8da93a5ec7ba4210d75632c832ef495f",
+    "recursiveSubmoduleStatusSha256": "faa8c57448afe83e6707d90bc7d03ccff69ed577b5fe8f0727432c23629ab47f",
+    "mustRemainIdentical": true
+  },
+  "fixtureBinding": {
+    "detachedWorktree": "/home/sho/io/wip/plutus-stage1-fixtures-77f2000",
+    "head": "77f200046d16ba7d06f396193b0dd085a5bbbedb",
+    "deployedAuthorityCommit": "ac40fae4dea9dcad51b38a9c5c48148655cb13a2",
+    "selectedPathDiffCount": 0,
+    "selectedPorcelainCount": 0,
+    "selectedFileCount": 174,
+    "fixtureLeafCount": 58,
+    "sortedRelativePathTabSha256Aggregate": "e4d57cd091e1585840a1990c69bad766af7f22951bb27ace127892a26323fee3",
+    "mustRemainIdentical": true
+  },
+  "futureEditAuthorizationCandidate": {
+    "onlyEditablePath": "Test/Plutus/TypedConstConcrete.lean",
+    "permittedEditShape": [
+      "minimal imports required to call existing public Onchain and Eval APIs",
+      "private test-local types, helpers, Meta or command probes, and source-audit helpers",
+      "ordinary source-level nested-list definitions and guard commands",
+      "one compact additive public-ingress closure row"
+    ],
+    "mustPreserve": [
+      "every existing test row and assertion",
+      "the exact authenticated fixture harness",
+      "the unchanged default-runner 53 pass plus exact five out-of-budget plus zero skip diagnostic",
+      "the independent ample-bound 58-of-58 denotation lane",
+      "the exact expected-outcome distribution of 37 success, 19 evaluation failure, and two parse error",
+      "all product and other test/helper bytes"
+    ],
+    "rawMirConstOrTermInjectionHookAuthorized": false,
+    "productOrHelperHookAuthorized": false,
+    "implementationAuthorized": false
+  },
+  "requiredDirectCheckerClosure": {
+    "malformedTerm": {
+      "representative": "Constant(ConstList integerType [Bool true], listIntegerType)",
+      "requiredError": "CheckedInputError.malformedConstant listIntegerType"
+    },
+    "noncanonicalTerm": {
+      "representative": "Constant(ConstList dataType [], listDataType)",
+      "requiredError": "CheckedInputError.noncanonicalConstant listDataType"
+    },
+    "overLimitDelayedTerm": {
+      "representative": "a type-size-33 nested empty constant under Term.Delay",
+      "requiredError": "CheckedInputError.universeSizeExceeded 33"
+    },
+    "overLimitUnreachableTerm": {
+      "representative": "the same type-size-33 nested empty constant in an unreachable or dead Term.Case alternative",
+      "requiredError": "CheckedInputError.universeSizeExceeded 33"
+    },
+    "checker": "the one shared Moist.Plutus.Term.checkedPreflight only",
+    "normalizationOrRewriteForbidden": true
+  },
+  "requiredArtifactAndRuntimeClosure": {
+    "representatives": [
+      "malformed typed constant metadata",
+      "type-size-33 constant beneath dead and delayed code",
+      "recursive disallowed and type-size-33 Flat/text types followed by poison payload proving pre-payload rejection"
+    ],
+    "checkedEncoder": {
+      "apis": [
+        "Moist.Plutus.Encode.encode_program",
+        "Moist.Plutus.Term.Program.encode"
+      ],
+      "requiredBehavior": "exact checked-input error before any successful BitBuffer or byte artifact exists"
+    },
+    "flatDecode": {
+      "apis": [
+        "decodeProgramFromBits",
+        "decodeProgramFromHexString",
+        "decodeProgramFromByteString"
+      ],
+      "requiredBehavior": "each public API returns the exact structured DecodeError.checkedInput constructor and exact nested CheckedInputError; no string-prefix substitute"
+    },
+    "textParse": {
+      "apis": [
+        "parseUplcProgram",
+        "parseExpected"
+      ],
+      "requiredBehavior": "each returns its exact structured checked-input error category before reading the poison payload"
+    },
+    "checkedCek": {
+      "api": "Moist.CEK.eval",
+      "requiredResult": "CekResult.failure",
+      "requiredCheckedInputError": "some of the exact CheckedInputError",
+      "requiredConsumedBudget": "ExBudget.zero"
+    },
+    "ffiEvaluation": {
+      "apis": [
+        "Moist.Plutus.Eval.evalProgram",
+        "Moist.Plutus.Eval.evalTerm"
+      ],
+      "requiredResult": "Except.error with CEKError.checkedInput carrying the exact CheckedInputError and a zero CPU and zero memory budget",
+      "ffiMustNotRun": true
+    },
+    "prefixOnlyAssertionsForbiddenForStructuredApis": true,
+    "successfulByteOptimizationFfiOrCekIngressForbidden": true
+  },
+  "requiredPtahClosure": {
+    "representatives": {
+      "malformed": "Ptah.punsafeConstant with malformed list-integer metadata",
+      "delayedOverLimit": "type-size-33 Ptah.punsafeConstant beneath Ptah.pdelay",
+      "deadOverLimit": "type-size-33 Ptah.punsafeConstant in an unused Ptah.plet binding"
+    },
+    "functionMatrix": [
+      "Moist.Ptah.compile",
+      "Moist.Ptah.compileUnoptimized",
+      "Moist.Ptah.showMIROptimized",
+      "Moist.Ptah.showUPLC",
+      "Moist.Ptah.showUPLCRaw",
+      "Moist.Ptah.showHex",
+      "Moist.Ptah.evalToString"
+    ],
+    "requiredRawCategories": [
+      "checked-input: malformed constant",
+      "checked-input: default-universe size 33 exceeds 32"
+    ],
+    "requiredRenderedCategories": [
+      "error: checked-input: malformed constant",
+      "error: checked-input: default-universe size 33 exceeds 32"
+    ],
+    "requiredEvalExceptionCategories": [
+      "compile error: checked-input: malformed constant",
+      "compile error: checked-input: default-universe size 33 exceeds 32"
+    ],
+    "guardCommands": [
+      "#ptah_mir!",
+      "#ptah_hex",
+      "#ptah_eval"
+    ],
+    "guardRequirement": "exact #guard_msgs diagnostics cover delayed and dead representatives and prove command routing; #ptah_mir! emits the rendered checked-input rejection as an info diagnostic, while #ptah_hex and #ptah_eval use their exact observed categories; malformed behavior is covered by the function matrix",
+    "optimizerBytesFfiOrCekSuccessForbidden": true
+  },
+  "requiredOnchainSourceClosure": {
+    "sourceOnly": true,
+    "typeDefinitions": "T01 = List Int and T02 = List T01 through T16 = List T15",
+    "definition": "@[onchain] def sourceOverLimit : Int := let _dead : T16 := []; 0",
+    "rawMirConstOrTermConstructorsForbidden": true,
+    "directMetaProbes": [
+      {
+        "api": "Moist.Onchain.compileToUPLC",
+        "input": "the Name of sourceOverLimit",
+        "requiredResult": "Except.error exactly \"checked-input: default-universe size 33 exceeds 32\""
+      },
+      {
+        "api": "Moist.Onchain.compileExprToUPLC",
+        "input": "Lean.Expr.const sourceOverLimit []",
+        "requiredResult": "Except.error exactly \"checked-input: default-universe size 33 exceeds 32\""
+      }
+    ],
+    "guardCommands": [
+      "compile!",
+      "#evaluatePrettyTerm",
+      "#show_uplc",
+      "#show_pretty_uplc",
+      "#show_optimized_mir",
+      "#show_beta_mir",
+      "#show_opt_trace"
+    ],
+    "guardRequirement": "exact #guard_msgs rejection for every command; compile!, #evaluatePrettyTerm, #show_uplc, and #show_pretty_uplc retain their documented compilation-context prefix, while #show_optimized_mir, #show_beta_mir, and #show_opt_trace report the exact checked-input category",
+    "showMirRejectionRequired": false,
+    "showMirDisposition": "#show_mir is intentionally the raw pre-optimization view and is not an ingress rejection gate",
+    "checkedBeforeOptimizationBytesFfiOrCek": true
+  },
+  "requiredSourceWiringAndNoInjectionAudit": {
+    "compileTimeExecutionRequired": true,
+    "exactHashBindings": {
+      "Moist/Onchain/Compile.lean": "935af87734b0449fb9862bbcbd89a42c689ce9611e610da8bcd276bf7b5d61ed",
+      "Moist/Ptah/Compile.lean": "e6b9331f4b050e041e775fffd7dee40935acfcfef99dd71563fabfb9996749a2",
+      "Moist/Plutus/Eval.lean": "a6de43c4c5642afa29bae860b2c6520e51b847fad67b4987ca79ca029eefea10",
+      "Moist/Plutus/Encode.lean": "063af63897347689a9d56c042b2073faa757579fc706ef68206e5ba713b72861",
+      "Moist/Plutus/Decode.lean": "381b86966d30f6225861741911f1e33ec2acafdd11d4d22e271e8fffe30a98ff",
+      "Moist/CEK/UplcParser.lean": "684777d82d269ca2240a57f8831cd29c9ca8723ba45d4a6ee15402be3efe1a83"
+    },
+    "positiveAnchorAndOrderAssertions": [
+      "#ptah_mir! routes only through showMIROptimized",
+      "showMIROptimized structurally lowers and checkedPreflight-validates before optimizeExpr or preLowerInlineExpr",
+      "#show_optimized_mir structurally lowers through checkedLoweredTerm before optimizeExpr",
+      "#show_beta_mir structurally lowers through checkedLoweredTerm before optimizeDebugBeta",
+      "#show_opt_trace structurally lowers through checkedLoweredTerm before optimizeTraceExpr",
+      "compileToUPLC and compileExprToUPLC check structural lowering before optimization and check final lowering",
+      "evalProgram invokes the checked encoder before the private evalFlatRaw FFI call"
+    ],
+    "requiredAnchorMultiplicities": {
+      "Onchain generic structural precheck blocks": 2,
+      "Onchain final checked-lowering blocks": 2,
+      "Onchain debug checkedLoweredTerm(lowerExpr mir 5000) blocks": 3,
+      "Onchain compileToUPLC delegation anchors": 1,
+      "Onchain compileExprToUPLC delegation anchors": 1,
+      "Onchain compileTermSyntax mapping anchors": 2
+    },
+    "negativeDeclarationAssertions": [
+      "the immutable raw encoder, decoder, and parser declaration audit remains empty",
+      "evalFlatRaw remains private",
+      "no public Onchain entrypoint accepts raw MIR.Expr or Moist.Plutus.Term.Term input",
+      "no new raw MIR, Const, Term, source-name override, or bypass injection hook exists in product or test code",
+      "every new test helper is private or test-local"
+    ],
+    "substringPresenceAloneIsInsufficient": true,
+    "requiredEvidenceCombination": "exact source hashes plus semantic public-consumer guards plus positive order anchors plus negative declaration audit"
+  },
+  "constructibilityEvidence": {
+    "ordinarySourceProbe": "T01 through T16 and sourceOverLimit elaborate without a raw injection hook; its MIR retains the unused dead let",
+    "directApis": "compileToUPLC and compileExprToUPLC return exact universe-size-33 checked-input rejection",
+    "onchainCommands": "compile!, evaluate/show, optimized, beta, and trace guard probes are constructible and reject in the required category",
+    "ptahCommands": "#guard_msgs probes for #ptah_mir!, #ptah_hex, and #ptah_eval are constructible",
+    "evidenceDoesNotActivateImplementation": true
+  },
+  "postCorrectionGates": {
+    "freshArtifactSequence": "all seven exact ordered commands bound by gate erratum SHA-256 6ec97188a07d7e1b5cd3274b418507ae9c2cbd6c515b227a0652e93b12584e8b",
+    "directSourceCommands": [
+      "lake env lean Test/Plutus/FlatBuiltinOrder.lean",
+      "lake env lean Test/Plutus/TypedConstConcrete.lean"
+    ],
+    "unchangedAudits": [
+      "raw executable-bypass declaration audit",
+      "git diff --check",
+      "new-admissions scan",
+      "exact 21-path allowlist equality",
+      "shared Moist preservation",
+      "fixture authentication before and after",
+      "protected Jul30Prompt.md and predecessor-document hashes"
+    ],
+    "independentReview": "research and adversarial reviewers must inspect the actual additive Typed diff and independently rerun the focused closure gates",
+    "everyGateMustPass": true
+  },
+  "forbiddenScope": [
+    "any implementation edit before a separate dual-accepted activation record binds this exact erratum",
+    "any edit outside Test/Plutus/TypedConstConcrete.lean after activation",
+    "any deletion or weakening of an existing test row, fixture check, default diagnostic, or ample denotation assertion",
+    "any product, Test/CEK/Conformance, CompileFvt, FlatBuiltinOrder, SMT, Verified, cost, budget, optimizer, dependency, FFI, toolchain, lakefile, or default-target edit",
+    "any public or private product hook, raw MIR/Const/Term injection, alternate checker, unchecked alias, generic retry, semantic concealment, or string-prefix replacement for a structured error assertion",
+    "any clean, remove, reset, checkout, rollback, commit, merge, push, publish, tag, release, compatibility, stability, production, cost-correctness, budget-correctness, default-build, or W0.2 claim"
+  ],
+  "reviewRequests": [
+    {
+      "identity": "/root/research_lead",
+      "verdict": "pending",
+      "mustBindExactErratumSha256": true
+    },
+    {
+      "identity": "/root/adversarial_lead",
+      "verdict": "pending",
+      "mustBindExactErratumSha256": true
+    }
+  ]
+}

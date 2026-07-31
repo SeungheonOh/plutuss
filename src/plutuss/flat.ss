@@ -105,6 +105,24 @@
   (for-each (lambda (t) (enc-bit! e #t) (enc-term! e t)) terms)
   (enc-bit! e #f))
 
+(define (resolve-flat-builtin builtin)
+  (cond
+   ((bdesc? builtin) builtin)
+   ((symbol? builtin)
+    (or (builtin-lookup (symbol->string builtin))
+        (assertion-violation 'flat-encode-program
+                             "unknown builtin in Flat term"
+                             builtin)))
+   ((string? builtin)
+    (or (builtin-lookup builtin)
+        (assertion-violation 'flat-encode-program
+                             "unknown builtin in Flat term"
+                             builtin)))
+   (else
+    (assertion-violation 'flat-encode-program
+                         "invalid builtin representation in Flat term"
+                         builtin))))
+
 (define (enc-term! e term)
   (case (vector-ref term 0)
     ((var) (enc-bits! e 4 0) (enc-word! e (vector-ref term 1)))
@@ -114,7 +132,10 @@
     ((con) (enc-bits! e 4 4) (enc-constant! e (vector-ref term 1)))
     ((force) (enc-bits! e 4 5) (enc-term! e (vector-ref term 1)))
     ((uerror) (enc-bits! e 4 6))
-    ((builtin) (enc-bits! e 4 7) (enc-bits! e 7 (bdesc-index (vector-ref term 1))))
+    ((builtin)
+     (let ((descriptor (resolve-flat-builtin (vector-ref term 1))))
+       (enc-bits! e 4 7)
+       (enc-bits! e 7 (bdesc-index descriptor))))
     ((constr) (enc-bits! e 4 8) (enc-word! e (vector-ref term 1)) (enc-term-list! e (vector-ref term 2)))
     ((case) (enc-bits! e 4 9) (enc-term! e (vector-ref term 1)) (enc-term-list! e (vector-ref term 2)))
     (else (error 'flat "bad term" term))))

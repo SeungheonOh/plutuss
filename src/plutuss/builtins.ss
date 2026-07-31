@@ -899,6 +899,18 @@
       (when (or (< i 0) (>= i (length items))) (eval-failure "array index out of range"))
       (vcon (cons (lc-elem-type ac) (list-ref items i)))))
 
+  ;;; ---- BLS12-381 multi-scalar multiplication ----
+  (define-builtin "bls12_381_G1_multiScalarMul" 0 ((ss list) (ps list))
+    ((list-len ss) (list-len ps))
+    (unless (eq? (lc-elem-type ss) 'integer) (eval-failure "msm scalar type"))
+    (unless (eq? (lc-elem-type ps) 'g1) (eval-failure "msm point type"))
+    (bls-msm (lc-items ss) (lc-items ps) #t))
+  (define-builtin "bls12_381_G2_multiScalarMul" 0 ((ss list) (ps list))
+    ((list-len ss) (list-len ps))
+    (unless (eq? (lc-elem-type ss) 'integer) (eval-failure "msm scalar type"))
+    (unless (eq? (lc-elem-type ps) 'g2) (eval-failure "msm point type"))
+    (bls-msm (lc-items ss) (lc-items ps) #f))
+
   ;;; ---- multi-asset Value ----
   (define-builtin "insertCoin" 0 ((ccy bytes) (tok bytes) (qty int) (v value)) ((vdepth v))
     (unless (zero? qty) (value-check-qty-range qty))
@@ -918,18 +930,6 @@
     (vvalue (data->value d)))
   (define-builtin "scaleValue" 0 ((s int) (v value)) ((int s) (value v))
     (vvalue (value-scale s v)))
-
-  ;;; ---- BLS12-381 multi-scalar multiplication ----
-  (define-builtin "bls12_381_G1_multiScalarMul" 0 ((ss list) (ps list))
-    ((list-len ss) (list-len ps))
-    (unless (eq? (lc-elem-type ss) 'integer) (eval-failure "msm scalar type"))
-    (unless (eq? (lc-elem-type ps) 'g1) (eval-failure "msm point type"))
-    (bls-msm (lc-items ss) (lc-items ps) #t))
-  (define-builtin "bls12_381_G2_multiScalarMul" 0 ((ss list) (ps list))
-    ((list-len ss) (list-len ps))
-    (unless (eq? (lc-elem-type ss) 'integer) (eval-failure "msm scalar type"))
-    (unless (eq? (lc-elem-type ps) 'g2) (eval-failure "msm point type"))
-    (bls-msm (lc-items ss) (lc-items ps) #f))
 
   ;;; ---- finalize the registry ----
   (define builtins-vector (list->vector (reverse builtin-registry))))

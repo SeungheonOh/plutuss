@@ -1,0 +1,270 @@
+{
+  "schema": "plutuss-stage1-moist-concrete-denotational-checkpoint-gate-erratum",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T10:03:56Z",
+  "recordStatus": "documentation-only-dual-review-candidate",
+  "scopeId": "moist-recursively-typed-constants-concrete-denotation",
+  "implementationAuthorized": false,
+  "activationCondition": "a separate acceptance record must bind the exact SHA-256 of this erratum and record ACCEPT verdicts from both /root/research_lead and /root/adversarial_lead",
+  "releaseEligible": false,
+  "mergeEligible": false,
+  "compatibilityClaim": false,
+  "stableOrProductionClaim": false,
+  "originalStage0Complete": false,
+  "w02Complete": false,
+  "authoritativeCostEvidencePresent": false,
+  "canonicalization": {
+    "encoding": "UTF-8",
+    "format": "JSON with two-space indentation and key order as written",
+    "finalNewline": true,
+    "duplicateKeysRejected": true,
+    "selfDigestExcluded": true
+  },
+  "immutableAuthorityBindings": {
+    "manifest": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-manifest.json",
+      "sha256": "1176b0824bcfe86fa29a53a9b8c6e63b00a558f4acf5f857aa2ff91d9ac3c5a7",
+      "modifiedByThisErratum": false,
+      "supersededExceptAsExplicitlyNamedHere": false
+    },
+    "acceptance": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-acceptance.json",
+      "sha256": "d23cd20b7308f8833d2fdcffd285ca51ed526a24d6d2f10b73a85587a3cb0be4",
+      "modifiedByThisErratum": false,
+      "doesNotActivateThisErratum": true
+    },
+    "readme": {
+      "path": "docs/development/refinement-platform/stage1/README.md",
+      "sha256": "9bcc77fee04c6a65eeec16aafeb0e51d7a4f96f0010b39e08aa2fed30b992c25",
+      "modifiedByThisErratum": false
+    },
+    "consumerInventory": {
+      "path": "docs/development/refinement-platform/stage1/concrete-consumer-inventory.tsv",
+      "sha256": "10320c5260ca34286da3468d2370a892ff84c98960050e4f14f227b0729f2993",
+      "modifiedByThisErratum": false
+    },
+    "protectedPrompt": {
+      "path": "Jul30Prompt.md",
+      "sha256": "5882fea2a3d24d60c800382f3d9092e2ab60a3efa707be1614b8401bba3eaaaa",
+      "modifiedByThisErratum": false
+    },
+    "zeroByteChangesToEveryBoundDocument": true
+  },
+  "boundEnvironment": {
+    "worktree": "/home/sho/io/wip/moist-stage1-concrete-denotational",
+    "lakefile": {
+      "path": "lakefile.lean",
+      "sha256": "1fa3c2fa6efb30b153f680d2f1bddfd4faa740b23ff0cf7d42c6d9f4cb4adbd9"
+    },
+    "leanToolchain": {
+      "path": "lean-toolchain",
+      "sha256": "5de3d9f85c0c50481964e21c3b6bbfd044f46ab1d15436bf84974d6718eb0398",
+      "contents": "4.24.0"
+    },
+    "leanVersion": "Lean 4.24.0, commit 797c613eb9b6d4ec95db23e3e00af9ac6657f24b",
+    "lakeVersion": "Lake 5.0.0-src+797c613"
+  },
+  "frozenImplementationBoundary": {
+    "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+    "branch": "codex/stage1-concrete-denotational",
+    "porcelainV1NulSha256": "d38573fc54b8d7d4a7c2cb322c99fb8a635a87b7c4a66ea99d04f64b7f7219d0",
+    "trackedWorkingDiffSha256": "e6e0ca9b7a623feb767a86679e0e700bf51b289dab163a46384167344a49db44",
+    "changedPathsEqualManifestAllowlist": true,
+    "sourceSha256": {
+      "Moist/CEK/Builtins.lean": "be3cc4a745e7b31891cb0e77b285d740a23c9e72be997629da0e4568ccb044f7",
+      "Moist/CEK/Machine.lean": "c6d1564180612e9dd23b99c396ec071a9f61e9f908bfe3ae19222c55f21beab3",
+      "Moist/CEK/Readback.lean": "7428ed672763b92b6204c574e00559d6bd8046893008606b39d4052501bc342f",
+      "Moist/CEK/UplcParser.lean": "684777d82d269ca2240a57f8831cd29c9ca8723ba45d4a6ee15402be3efe1a83",
+      "Moist/MIR/Analysis.lean": "0bdcecaa05b03c6f3de9d8f32a975842f0737f9f4e9a4bb53dbcc435dcf90d4c",
+      "Moist/MIR/Pretty.lean": "283635c2f66b7f89592b27a5195b8629748caeafd223bbea2cec3ef5b53714a1",
+      "Moist/Onchain/Compile.lean": "935af87734b0449fb9862bbcbd89a42c689ce9611e610da8bcd276bf7b5d61ed",
+      "Moist/Onchain/ToExpr.lean": "3890ed5e6b2a711882f612337e70ad37e5376f1e804009a84afc3b641bbe6dda",
+      "Moist/Onchain/Translate.lean": "74430a7c1e6e48278268690c8eb48426c524c02cde3092c3950c39398ddee258",
+      "Moist/Plutus/DecidableEq.lean": "53b87804264c9366c5ad689cb21bdbaf7141eabcf56abc7ced6ff1f799259100",
+      "Moist/Plutus/Decode.lean": "381b86966d30f6225861741911f1e33ec2acafdd11d4d22e271e8fffe30a98ff",
+      "Moist/Plutus/Encode.lean": "063af63897347689a9d56c042b2073faa757579fc706ef68206e5ba713b72861",
+      "Moist/Plutus/Eval.lean": "a6de43c4c5642afa29bae860b2c6520e51b847fad67b4987ca79ca029eefea10",
+      "Moist/Plutus/Moist.lean": "fe94d87f8b26b0bf63ad6cb3fbd931d468d94afb47eda6ff64ee259271d807a0",
+      "Moist/Plutus/Pretty.lean": "12e5f3536adcebfcf980f0bf4e0d66326b77c6dfca63dc42016ba1807a6e84e0",
+      "Moist/Plutus/PrettyHuman.lean": "d610fb894bd80d32c83b52127fcc7dd93e5d1799cece394cfac52501d6ba0c39",
+      "Moist/Plutus/Term.lean": "257e317f0d279cfd13a41788ca0111cb9ac21eb1afbad787b909384620c6fa9e",
+      "Moist/Ptah/Compile.lean": "e6b9331f4b050e041e775fffd7dee40935acfcfef99dd71563fabfb9996749a2"
+    },
+    "testSha256": {
+      "Test/Onchain/CompileFvt.lean": "4ed02465ddccf380d010b5e46cdb9b705beec457ddddf03e7d1781abfc838644",
+      "Test/Plutus/FlatBuiltinOrder.lean": "4c252048ebd9f8081e32dae32aca225fd8ffa74adc38cd793db2154afd4d9b0b",
+      "Test/Plutus/TypedConstConcrete.lean": "cfbebcb4059fa14dee7a963c2e8a532a1c3d9803c9dd05e79cde39cc19e21e40"
+    },
+    "testState": "TypedConstConcrete is a frozen failing candidate; no focused-gate pass is claimed",
+    "productAndTestEditsRemainForbiddenUntilActivation": true
+  },
+  "impossibleTargetEvidence": {
+    "affectedOriginalCommandOrdinalOneBased": 3,
+    "exactOriginalCommand": "lake build Test.Plutus.FlatBuiltinOrder Test.Onchain.CompileFvt Test.Plutus.TypedConstConcrete",
+    "classification": "Lake target-resolution and artifact-orchestration defect, not a concrete Stage1 semantic failure",
+    "cause": "Test is a named lean_lib; resolving a Test module target requests the Test library and precompiled Moist leanArts, traversing modules explicitly deferred by the accepted manifest",
+    "bareModulePlusModuleAndPathTargetVariantsDoNotAvoidTheDeferredClosure": true,
+    "freshSingleTargetConfirmation": {
+      "command": "lake build Test.Onchain.CompileFvt",
+      "exit": 1,
+      "exactFailedTargets": [
+        "Moist.SMT.Compiler.UPLC.Projection",
+        "Moist.SMT.Render",
+        "Moist.Verified.StepLift",
+        "Moist.Verified.SmallStep.ReflectBridge",
+        "Moist.Verified.Equivalence",
+        "Moist.SMT.Semantics"
+      ],
+      "failureClass": "stale recursive Const arities and deferred checker/Constr proof obligations only"
+    },
+    "defaultLakeBuildStillDeferred": true,
+    "noDefaultBuildPassClaim": true
+  },
+  "freshArtifactSequence": {
+    "workingDirectory": "/home/sho/io/wip/moist-stage1-concrete-denotational",
+    "replacesOnlyExactOriginalCommand": true,
+    "preservesAllOtherFocusedGateCommandsByteForByte": true,
+    "orderedCommands": [
+      "lake build Moist.CEK.Builtins Moist.CEK.Machine Moist.CEK.Readback Moist.CEK.UplcParser Moist.MIR.Analysis Moist.MIR.Pretty Moist.Onchain.Compile Moist.Onchain.ToExpr Moist.Onchain.Translate Moist.Plutus.DecidableEq Moist.Plutus.Decode Moist.Plutus.Encode Moist.Plutus.Eval Moist.Plutus.Moist Moist.Plutus.Pretty Moist.Plutus.PrettyHuman Moist.Plutus.Term Moist.Ptah.Compile",
+      "lake build PlutusCore.UPLC.Term.ToExpr Moist.Ptah.PLam",
+      "mkdir -p .lake/build/lib/lean/Test/CEK .lake/build/lib/lean/Test/Onchain .lake/build/lib/lean/Test/Plutus",
+      "lake env lean -o .lake/build/lib/lean/Test/CEK/Conformance.olean -i .lake/build/lib/lean/Test/CEK/Conformance.ilean Test/CEK/Conformance.lean",
+      "lake env lean -o .lake/build/lib/lean/Test/Onchain/CompileFvt.olean -i .lake/build/lib/lean/Test/Onchain/CompileFvt.ilean Test/Onchain/CompileFvt.lean",
+      "lake env lean -o .lake/build/lib/lean/Test/Plutus/FlatBuiltinOrder.olean -i .lake/build/lib/lean/Test/Plutus/FlatBuiltinOrder.ilean Test/Plutus/FlatBuiltinOrder.lean",
+      "lake env lean -o .lake/build/lib/lean/Test/Plutus/TypedConstConcrete.olean -i .lake/build/lib/lean/Test/Plutus/TypedConstConcrete.ilean Test/Plutus/TypedConstConcrete.lean"
+    ],
+    "dependencyArtifact": ".lake/packages/PlutusCore/PlutusCore/.lake/build/lib/lean/PlutusCore/UPLC/Term/ToExpr.olean",
+    "helperSource": {
+      "path": "Test/CEK/Conformance.lean",
+      "sha256": "617087980d76536d15b873f3cf7a55c08b2dddaa2a1bec6d992917fc4a9215da",
+      "modified": false
+    },
+    "observedBeforeCorrection": {
+      "productBuild": "exit 0; 149 jobs",
+      "additionalImportBuild": "exit 0; 36 jobs",
+      "ConformanceCompile": "exit 0",
+      "CompileFvtCompile": "exit 0",
+      "FlatBuiltinOrderCompile": "exit 0",
+      "TypedConstConcreteCompile": "exit 1 only at ptahIngressRow and dropList-09 out-of-budget"
+    },
+    "postCorrectionRequirement": "every ordered command exits zero, then the two unchanged direct source gates lake env lean Test/Plutus/FlatBuiltinOrder.lean and lake env lean Test/Plutus/TypedConstConcrete.lean each exit zero",
+    "staleOleanAccepted": false,
+    "cleanOrRemoveCommandsAuthorized": false,
+    "outputPathsRestrictedToIsolatedWorktree": true
+  },
+  "officialCorpusGateCorrection": {
+    "fixtureAuthenticationUnchanged": true,
+    "familyCountsUnchanged": true,
+    "leafCount": 58,
+    "defaultRunnerDiagnostic": {
+      "runner": "unchanged Test.CEK.Conformance.runTest",
+      "cpuLimit": "10000000000",
+      "memoryLimit": "14000000",
+      "requiredStatusCounts": {
+        "pass": 53,
+        "fail": 5,
+        "skip": 0
+      },
+      "onlyPermittedFailures": [
+        {
+          "relativePath": "builtin/semantics/dropList/dropList-09",
+          "category": "builtin/semantics/dropList",
+          "name": "dropList-09",
+          "detail": "out of budget (expected success)"
+        },
+        {
+          "relativePath": "builtin/semantics/dropList/dropList-10",
+          "category": "builtin/semantics/dropList",
+          "name": "dropList-10",
+          "detail": "out of budget (expected success)"
+        },
+        {
+          "relativePath": "builtin/semantics/dropList/dropList-14",
+          "category": "builtin/semantics/dropList",
+          "name": "dropList-14",
+          "detail": "out of budget (expected success)"
+        },
+        {
+          "relativePath": "builtin/semantics/dropList/dropList-15",
+          "category": "builtin/semantics/dropList",
+          "name": "dropList-15",
+          "detail": "out of budget (expected success)"
+        },
+        {
+          "relativePath": "builtin/semantics/dropList/dropList-16",
+          "category": "builtin/semantics/dropList",
+          "name": "dropList-16",
+          "detail": "out of budget (expected success)"
+        }
+      ],
+      "budgetOkAndBudgetDetailRemainObservational": true
+    },
+    "denotationLane": {
+      "location": "Test/Plutus/TypedConstConcrete.lean only",
+      "usesExisting": [
+        "parseExpected",
+        "parseUplcProgram",
+        "Moist.CEK.eval",
+        "readbackValue",
+        "termEq"
+      ],
+      "cpuLimit": "170141183460469231731687303715884105727",
+      "memoryLimit": "170141183460469231731687303715884105727",
+      "limitExpression": "((2 : Int) ^ 127) - 1",
+      "verifiedBeforeAuthorization": "58/58 exact denotations",
+      "requiredExpectedOutcomeCounts": {
+        "success": 37,
+        "evaluationFailure": 19,
+        "parseError": 2
+      },
+      "requiredResult": "all 58 exact parse, value, explicit type, error, readback, and termEq comparisons pass with no outOfBudget",
+      "genericRetryForbidden": true,
+      "defaultRunnerFailureMayBeReevaluatedOnlyForTheExactFiveBoundPathCategoryNameTuples": true,
+      "noCostBudgetOrRestrictingModeClaim": true
+    },
+    "selectedPathsCleanBeforeAndAfter": true,
+    "fixtureHeadFileCountAggregateAndAc40To77fZeroDiffUnchanged": true
+  },
+  "ptahAssertionCorrection": {
+    "testPath": "Test/Plutus/TypedConstConcrete.lean",
+    "productChangeAuthorized": false,
+    "compileAndCompileUnoptimizedPredicate": "startsWith \"checked-input:\"",
+    "showMIROptimizedAndShowHexPredicate": "startsWith \"error: checked-input:\"",
+    "observedRawPrefix": "checked-input: malformed constant",
+    "observedRenderedPrefix": "error: checked-input: default-universe size 33 exceeds 32",
+    "scope": "test assertion correction only"
+  },
+  "unchangedRequirements": {
+    "allowedChanges": "the exact 18 source plus three test paths and all symbol-region restrictions from the immutable manifest",
+    "rawBypassAudit": "unchanged",
+    "diffCheck": "unchanged",
+    "sharedMoistPreservation": "unchanged",
+    "protectedPrompt": "unchanged",
+    "fixtureAuthentication": "unchanged",
+    "flat101RowsAndSevenFixtures": "unchanged",
+    "semanticMismatchConcealmentForbidden": true,
+    "admissionsForbidden": true
+  },
+  "forbiddenScope": [
+    "any product or test edit before dual acceptance of this exact erratum",
+    "any source change justified by the Lake target-resolution defect",
+    "any edit to Test/CEK/Conformance.lean",
+    "any generic out-of-budget retry or acceptance",
+    "any skip, parse, value, explicit-type, error, readback, or termEq concealment",
+    "any edit outside the immutable 18-source plus three-test allowlist",
+    "any SMT, Verified, cost, budget, optimizer, dependency, toolchain, FFI, lakefile, or default-target change",
+    "any clean, remove, reset, checkout, rollback, commit, merge, push, publication, tag, release, compatibility, stable, production, cost-correctness, or W0.2 claim"
+  ],
+  "reviewRequests": [
+    {
+      "identity": "/root/research_lead",
+      "verdict": "pending",
+      "mustBindExactErratumSha256": true
+    },
+    {
+      "identity": "/root/adversarial_lead",
+      "verdict": "pending",
+      "mustBindExactErratumSha256": true
+    }
+  ]
+}

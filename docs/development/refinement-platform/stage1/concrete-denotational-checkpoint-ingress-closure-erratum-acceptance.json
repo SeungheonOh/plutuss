@@ -1,0 +1,164 @@
+{
+  "schema": "plutuss-stage1-moist-concrete-denotational-checkpoint-ingress-closure-erratum-acceptance",
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-07-30T10:49:06Z",
+  "recordStatus": "accepted-for-bounded-typed-public-ingress-closure-only",
+  "canonicalization": {
+    "encoding": "UTF-8",
+    "format": "JSON with two-space indentation and key order as written",
+    "finalNewline": true,
+    "duplicateKeysRejected": true,
+    "selfDigestExcluded": true,
+    "postCorrectionTypedDigestExcluded": true
+  },
+  "acceptedDocuments": {
+    "ingressClosureErratum": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-ingress-closure-erratum.json",
+      "sha256": "9c41e0baed41f451dff5677a6c6dd84eed17ccd913612878a685cdc536b42774",
+      "immutableAfterAcceptance": true
+    },
+    "gateErratum": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-gate-erratum.json",
+      "sha256": "6ec97188a07d7e1b5cd3274b418507ae9c2cbd6c515b227a0652e93b12584e8b",
+      "modified": false
+    },
+    "gateErratumAcceptance": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-gate-erratum-acceptance.json",
+      "sha256": "77124d95f3879ea9b5a379eda3e3c9333fd995b57a99ee6f21578c738cdebc90",
+      "modified": false
+    },
+    "manifest": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-manifest.json",
+      "sha256": "1176b0824bcfe86fa29a53a9b8c6e63b00a558f4acf5f857aa2ff91d9ac3c5a7",
+      "modified": false
+    },
+    "preCodeAcceptance": {
+      "path": "docs/development/refinement-platform/stage1/concrete-denotational-checkpoint-acceptance.json",
+      "sha256": "d23cd20b7308f8833d2fdcffd285ca51ed526a24d6d2f10b73a85587a3cb0be4",
+      "modified": false
+    },
+    "readme": {
+      "path": "docs/development/refinement-platform/stage1/README.md",
+      "sha256": "9bcc77fee04c6a65eeec16aafeb0e51d7a4f96f0010b39e08aa2fed30b992c25",
+      "modified": false
+    },
+    "consumerInventory": {
+      "path": "docs/development/refinement-platform/stage1/concrete-consumer-inventory.tsv",
+      "sha256": "10320c5260ca34286da3468d2370a892ff84c98960050e4f14f227b0729f2993",
+      "modified": false
+    },
+    "protectedPrompt": {
+      "path": "Jul30Prompt.md",
+      "sha256": "5882fea2a3d24d60c800382f3d9092e2ab60a3efa707be1614b8401bba3eaaaa",
+      "modified": false
+    }
+  },
+  "reviewers": [
+    {
+      "identity": "/root/research_lead",
+      "role": "independent-research-review",
+      "verdict": "ACCEPT",
+      "reviewedErratumSha256": "9c41e0baed41f451dff5677a6c6dd84eed17ccd913612878a685cdc536b42774",
+      "blockingDefects": [],
+      "scope": "nonactivating public-ingress closure contract only"
+    },
+    {
+      "identity": "/root/adversarial_lead",
+      "role": "independent-adversarial-review",
+      "verdict": "ACCEPT",
+      "reviewedErratumSha256": "9c41e0baed41f451dff5677a6c6dd84eed17ccd913612878a685cdc536b42774",
+      "blockingDefects": [],
+      "scope": "bounded Typed-only public-ingress closure; no product, compatibility, merge, release, cost, or stability acceptance"
+    }
+  ],
+  "frozenImplementationBoundary": {
+    "worktree": "/home/sho/io/wip/moist-stage1-concrete-denotational",
+    "branch": "codex/stage1-concrete-denotational",
+    "head": "7030ca37e315b3f270fd99035449a41de2e71331",
+    "porcelainV1NulSha256": "d38573fc54b8d7d4a7c2cb322c99fb8a635a87b7c4a66ea99d04f64b7f7219d0",
+    "trackedWorkingDiffSha256": "e6e0ca9b7a623feb767a86679e0e700bf51b289dab163a46384167344a49db44",
+    "allowedPathAndSha256Aggregate": "6c57ede7a21d6ab4807a57bb3e24e8144aa9e311b453a8c57f9be95840b3f078",
+    "typedConstConcreteBeforeClosureSha256": "16f9734a62927f061bd97a333d50a89f5ed03023939d73d204db75e8442ccf22",
+    "compileFvtSha256": "4ed02465ddccf380d010b5e46cdb9b705beec457ddddf03e7d1781abfc838644",
+    "flatBuiltinOrderSha256": "4c252048ebd9f8081e32dae32aca225fd8ffa74adc38cd793db2154afd4d9b0b",
+    "conformanceHelperSha256": "617087980d76536d15b873f3cf7a55c08b2dddaa2a1bec6d992917fc4a9215da",
+    "allEighteenProductSourceDigestsRemainExactlyThoseInAcceptedErratum": true,
+    "allOtherTestHelperEnvironmentSharedFixtureAndDocumentDigestsRemainExactlyThoseInAcceptedErratum": true,
+    "changedPathsEqualOriginalEighteenSourcePlusThreeTestAllowlist": true
+  },
+  "activationBoundary": {
+    "implementationAuthorized": true,
+    "authorizationScope": "only the additive Test/Plutus/TypedConstConcrete.lean public-ingress closure declared by accepted erratum SHA-256 9c41e0baed41f451dff5677a6c6dd84eed17ccd913612878a685cdc536b42774 and its exact post-gates",
+    "implementationAccepted": false,
+    "mergeEligible": false,
+    "releaseEligible": false,
+    "compatibilityClaim": false,
+    "stableOrProductionClaim": false,
+    "originalStage0Complete": false,
+    "w02Complete": false,
+    "authoritativeCostEvidencePresent": false
+  },
+  "authorizedFutureChanges": {
+    "onlyEditablePath": "Test/Plutus/TypedConstConcrete.lean",
+    "permitted": [
+      "minimal imports for existing public Onchain and Eval APIs",
+      "private test-local nested-list types, source definitions, structured-error predicates, IO and Meta probes, source-audit helpers, and command guards",
+      "private local hand-built Const and Term representatives solely for direct checkedPreflight, checked CEK, encoder, and Eval ingress assertions",
+      "one compact additive closure row covering every direct, artifact, runtime, Ptah, Onchain source, source-wiring, and no-injection requirement in the accepted erratum"
+    ],
+    "requiredPreservation": [
+      "all existing representation, rejection, phase, consumer, equality, Ptah-prefix, and corpus rows",
+      "fixture authentication and exact nine-family counts",
+      "unchanged default-runner 53 pass plus exact five named out-of-budget plus zero skip diagnostic",
+      "independent ample-bound all-58 denotation lane and exact 37 success, 19 evaluation failure, two parse error distribution",
+      "all eighteen product sources, CompileFvt, FlatBuiltinOrder, Test/CEK/Conformance, dependencies, toolchain, shared checkout, fixture bytes, and accepted documents"
+    ],
+    "structuredApisMustPatternMatchExactConstructors": true,
+    "prefixOnlyStructuredErrorAssertionsForbidden": true,
+    "rawMirConstOrTermInjectionAuthorized": false,
+    "productOrHelperHookAuthorized": false,
+    "anyOtherByteChangeAuthorized": false
+  },
+  "authorizedClosure": {
+    "directChecker": "malformed, noncanonical, delayed type-size-33, and unreachable/dead Case type-size-33 Terms through the one shared checkedPreflight with exact errors",
+    "artifactAndRuntime": "checked encoder with no bytes; public Flat bits, hex, and byte-string; parseUplcProgram and parseExpected poison; checked Moist.CEK.eval; Moist.Plutus.Eval.evalProgram and evalTerm with exact structured error and zero budget",
+    "ptah": "malformed punsafeConstant, delayed type-size-33, and unused-plet type-size-33 through compile, compileUnoptimized, showMIROptimized, showUPLC, showUPLCRaw, showHex, evalToString, and exact #ptah_mir!, #ptah_hex, #ptah_eval guards",
+    "onchain": "ordinary T01-through-T16 nested-list dead-let source only, direct Name and Lean.Expr compile probes, and exact compile!, evaluate/show, optimized, beta, and trace guards",
+    "sourceAudit": "exact accepted hashes plus positive anchor/order multiplicities plus unchanged negative raw-declaration audit plus semantic consumer guards and no-injection assertions",
+    "allDetailsAreNormativeFromAcceptedErratum": true
+  },
+  "authorizedGateExecution": {
+    "exactFreshArtifactSequence": "the seven ordered commands in gate erratum SHA-256 6ec97188a07d7e1b5cd3274b418507ae9c2cbd6c515b227a0652e93b12584e8b",
+    "directSourceCommands": [
+      "lake env lean Test/Plutus/FlatBuiltinOrder.lean",
+      "lake env lean Test/Plutus/TypedConstConcrete.lean"
+    ],
+    "unchangedAudits": [
+      "raw executable-bypass declaration audit",
+      "git diff --check",
+      "new-admissions scan",
+      "exact 21-path allowlist equality",
+      "shared Moist preservation",
+      "fixture authentication before and after",
+      "protected prompt and all predecessor-document hashes"
+    ],
+    "everyGateMustExitZero": true,
+    "noStaleOleanAccepted": true,
+    "actualAdditiveDiffRequiresIndependentDualReview": true
+  },
+  "forbiddenClaimsAndActions": [
+    "do not edit any path other than Test/Plutus/TypedConstConcrete.lean under this activation",
+    "do not delete, weaken, skip, replace, or hide any existing test, diagnostic, fixture, semantic comparison, or structured error assertion",
+    "do not add a raw MIR, Const, or Term injection surface or hook; private local hand-built Const and Term representatives are authorized only for direct checkedPreflight, checked CEK, encoder, and Eval assertions and are forbidden from every Onchain probe",
+    "do not edit any product source, Test/CEK/Conformance, CompileFvt, FlatBuiltinOrder, SMT, Verified, cost, budget, optimizer, dependency, FFI, toolchain, lakefile, default target, shared checkout, fixture, protected prompt, predecessor record, or Stage0 record",
+    "do not clean, remove, reset, checkout, rollback, commit, merge, push, publish, tag, release, or partially cherry-pick",
+    "do not claim implementation acceptance, compatibility, stability, production readiness, cost correctness, budget correctness, default-build success, W0.2 completion, merge eligibility, or release eligibility"
+  ],
+  "postCorrectionStopLines": [
+    "any existing Typed row or harness behavior changes other than additive closure execution",
+    "any listed public ingress is absent, returns a weaker category, reaches optimization, bytes, FFI, or CEK, or is checked only by a string prefix where a structured error exists",
+    "the ordinary Onchain source probe uses or introduces a raw MIR, Const, or Term injection",
+    "source hashes, anchor multiplicities, order assertions, negative declarations, semantic command guards, or no-injection audit differ",
+    "any fresh-artifact, direct-source, raw-audit, admission, diff, allowlist, shared-checkout, fixture, protected-hash, or independent-review gate fails"
+  ]
+}
