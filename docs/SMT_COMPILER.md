@@ -10,7 +10,9 @@ The public workflow is:
 ```text
 UPLC DSL term + symbolic declarations + UPLC assertions/query plan
     -> named/de Bruijn normalization
+    -> whole-term fixpoint discovery
     -> checked symbolic evaluation
+       (native recursive definitions where supported, bounded fallback otherwise)
     -> guarded success/error/unresolved outcomes
     -> observable-result condition
     -> structural SMT command tree
@@ -646,9 +648,10 @@ when source normalization is desired. The lower-level
 
 ## Supported builtins
 
-The checked compiler accepts 65 builtin names. Every accepted builtin has both
-a literal/static evaluation path and a symbolic lowering path where its
-arguments can contain symbolic expressions.
+The checked compiler accepts 71 builtin names. The original 65 have both a
+literal/static evaluation path and a symbolic lowering path. The six CIP-153
+Value builtins use the same exact structural lowering for literal and symbolic
+arguments.
 
 Integer:
 
@@ -705,14 +708,23 @@ List/array conversion and access:
 dropList indexArray lengthOfArray listToArray
 ```
 
+CIP-153 Value operations:
+
+```text
+insertCoin lookupCoin unionValue valueContains valueData unValueData
+```
+
+These operations use a canonical `Data`-map encoding in the symbolic IR. Map
+validation, lookup, union, containment, and insertion are structural recursive
+SMT definitions; malformed or non-canonical Value data remains an error path.
+
 The checked boundary rejects every builtin outside that whitelist. In
 particular, the compiler does not currently support:
 
 - cryptographic hash and signature builtins;
 - BLS12-381 builtins;
 - `serialiseData`;
-- Value builtins: `insertCoin`, `lookupCoin`, `unionValue`, `valueContains`,
-  `valueData`, `unValueData`, and `scaleValue`.
+- `scaleValue`.
 
 Builtin names are case-sensitive. An unsupported builtin causes compilation to
 return `#f`; it is not encoded as an uninterpreted function.
@@ -728,6 +740,7 @@ The implementation is split by runtime responsibility:
 | `(plutuss smt compiler value)` | Symbolic UPLC values, typed projections, guarded outcomes, literal encoding, and list-length hints. |
 | `(plutuss smt compiler declarations)` | Symbolic input declarations and mandatory decoding assumptions. |
 | `(plutuss smt compiler evaluation)` | Fueled symbolic CEK evaluation and static/symbolic builtin dispatch. |
+| `(plutuss smt compiler recursion)` | Whole-UPLC discovery of Plutarch fixpoint shapes and closed recursive binding metadata. |
 | `(plutuss smt compiler compaction)` | Join-point outcome compaction. |
 | `(plutuss smt compiler query)` | Expectations, UPLC assertions, source-rooted query plans, and structural script assembly. |
 | `(plutuss smt compiler prelude-forms)` | Fixed SMT prelude as Scheme S-expression trees. |
@@ -754,6 +767,83 @@ library, but the checked production boundary rejects raw text, comments,
 arbitrary declarations, and arbitrary solver-control commands. Public prelude
 accessors return fresh trees so caller mutation cannot change later compiler
 runs.
+
+### Native UPLC recursion
+
+Native recursion is automatic on every production query path. After named UPLC
+has been normalized and checked, the compiler scans the complete term for the
+three alpha-equivalent fixpoint shapes used by Plutarch's
+[`pfixHoisted`, `pfix`, and `pfixInline`](https://github.com/Plutonomicon/plutarch-plutus/blob/master/Plutarch/Internal/Fix.hs).
+It also tracks the ordinary final-UPLC lambda application that binds the
+hoisted `pfixHoisted` combinator before use. Each recognized point records its
+arity, recursive body, and self-application convention; any number of
+independent recognized points in one program are collected into one generated
+`define-funs-rec` command.
+
+This is a UPLC-to-SMT compiler path, not an API that accepts pre-extracted
+Scheme functions. “Lowering builtins, force/delay, and applications” means the
+compiler replaces only the recognized fixed-point value with a private
+recursive callable, then sends the recursive body through the same symbolic
+CEK machinery as the rest of the script:
+
+- lambda/application nodes still build and apply the ordinary symbolic CEK
+  environment;
+- `delay` creates a thunk and `force` evaluates it, preserving UPLC lazy
+  `ifThenElse` behavior;
+- builtin descriptors still go through the existing static or symbolic builtin
+  lowering, including type guards and runtime-error outcomes;
+- a saturated call to the private recursive callable becomes an SMT recursive
+  call rather than another Scheme-side expansion of the combinator.
+
+The first optimized structural specialization is a closed unary recursion whose
+outer lazy condition is `nullList` of its argument. The compiler emits typed
+`ValList` and `DataList` functions plus a `Val` dispatcher. Lazy UPLC conditionals
+inside the body are compiled as nested SMT `ite` expressions, so recursive
+calls remain in the branch that executes them. A branch-local structural SMT
+`let` shares the `NativeRecResult` among its success test, error test, and value
+projection instead of asking Z3 to unfold the same call three times.
+
+Two private datatypes preserve the existing bounded operational contract:
+
+- `NativeRecResult` distinguishes `NativeOk Val`, `NativeError`, and
+  `NativeTimeout`;
+- `NativeFuel` is a structural zero/successor guard for list recursion. The
+  compiler derives its finite constructor chain conservatively from the public
+  integer CEK fuel and the measured base/recursive-call depths of the UPLC body.
+
+Discovery is conservative per fixpoint. First-order outer captures are
+lambda-lifted into generated SMT arguments, and closed, fully-forced builtin
+aliases are inlined. Other function-valued captures, escaped recursive
+closures, higher-order recursive arguments/results, ambiguous self use, and
+unrecognized encodings remain ordinary UPLC and use bounded evaluation. This
+permits one script to mix several native functions with a conservative fallback
+for an unsupported helper. If compiling any selected native definition fails,
+the compiler atomically discards the transformed plan and retries the complete
+original term. Closed first-order non-list recursion has a generic guarded
+native encoding; the list specialization is the path tuned for structural Z3
+unfolding.
+
+[`example-smt-native-recursion.ss`](../example-smt-native-recursion.ss) is the
+minimal end-to-end demonstration. It supplies one fully named UPLC AST, binds
+both `sorted` and `length` through the UPLC `pfixHoisted` shape, and asks for
+the UPLC equivalent of `sorted n = true /\ length n = 10`. The public
+`smt-compile-bool-true` call discovers both functions, emits one recursive group
+(six typed internal functions), and solves the existential query as `sat`.
+
+Native SMT recursion improves this class of query because the recursive body is
+emitted once instead of being duplicated at every compiler fuel level. It is
+not a blanket guarantee that every recursive query will solve faster. Z3
+handles recursive definitions by incremental unfolding/iterative deepening and
+does not add an induction principle, so a poor recursion guard or a query that
+needs induction can still be slow or return `unknown`; see the
+[Z3 recursive-functions guide](https://microsoft.github.io/z3guide/docs/logic/Recursive%20Functions/).
+
+The companion
+[`cip-143-prop` experiment](../cip-143-prop/README.md) records the more useful
+measurement: the compiler processes the pinned production programmable-token
+withdrawal UPLC together with recursive asset-quantity scans, and compares the
+native path with an experiment-only bounded fallback. Treat those timings as a
+checkout-specific feasibility result, not a portable performance guarantee.
 
 ## Optimizations
 

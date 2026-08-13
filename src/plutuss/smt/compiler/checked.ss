@@ -54,17 +54,42 @@
      (immutable target compiled-assertion-target)))
 
   (define (deep-copy datum)
-    (cond
-     ((vector? datum)
-      (list->vector (map deep-copy (vector->list datum))))
-     ((pair? datum) (cons (deep-copy (car datum)) (deep-copy (cdr datum))))
-     ((bytevector? datum)
-      (let* ((length (bytevector-length datum))
-             (copy (make-bytevector length)))
-        (bytevector-copy! datum 0 copy 0 length)
-        copy))
-     ((string? datum) (string-copy datum))
-     (else datum)))
+    ;; Preserve compiler-created DAG sharing while breaking every alias to
+    ;; caller-owned mutable data.  Losing sharing here made repeated recursive
+    ;; calls expand independently before the DAG-aware renderer could recover
+    ;; them.
+    (let ((copies (make-eq-hashtable)))
+      (define (copy current)
+        (cond
+         ((vector? current)
+          (or (hashtable-ref copies current #f)
+              (let* ((length (vector-length current))
+                     (result (make-vector length)))
+                (hashtable-set! copies current result)
+                (do ((index 0 (+ index 1))) ((= index length) result)
+                  (vector-set! result index
+                               (copy (vector-ref current index)))))))
+         ((pair? current)
+          (or (hashtable-ref copies current #f)
+              (let ((result (cons #f #f)))
+                (hashtable-set! copies current result)
+                (set-car! result (copy (car current)))
+                (set-cdr! result (copy (cdr current)))
+                result)))
+         ((bytevector? current)
+          (or (hashtable-ref copies current #f)
+              (let* ((length (bytevector-length current))
+                     (result (make-bytevector length)))
+                (hashtable-set! copies current result)
+                (bytevector-copy! current 0 result 0 length)
+                result)))
+         ((string? current)
+          (or (hashtable-ref copies current #f)
+              (let ((result (string-copy current)))
+                (hashtable-set! copies current result)
+                result)))
+         (else current)))
+      (copy datum)))
 
   (define (compiled-query-smtlib compiled)
     (and (compiled-smt-query? compiled)

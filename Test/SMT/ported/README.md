@@ -15,7 +15,7 @@ renderer or strict process boundary.
 
 | Scheme test | Primary Lean executable source | Coverage |
 | --- | --- | --- |
-| `builtin-policy.ss` | `SupportedQueries.lean`, `CheckedCompiler.lean` | Exact 101-builtin ledger; all 65 supported builtins accepted by every endpoint; all 36 unsupported builtins rejected, including nested uses; no unsupported callable prelude heads. |
+| `builtin-policy.ss` | `SupportedQueries.lean`, `CheckedCompiler.lean` | Exact 101-builtin ledger; all 71 supported builtins accepted by every endpoint; all 30 unsupported builtins rejected, including nested uses; no unsupported callable prelude heads. |
 | `ground-builtins-z3.ss` | `BasicBuiltinDifferential.lean`, `GroundBuiltinBoundary.lean`, `Utf8Boundary.lean` | One saturated closed success for each of 65 builtins, 12 domain/type errors, exact static residuals, expected/wrong/error Z3 observations, and literal/symbolic negative `Data.Constr` tags. |
 | `symbolic-builtins-z3.ss` | `BasicBuiltinDifferential.lean` | One declaration-backed saturated symbolic case for each of 65 builtins; expected result is SAT and mutually exclusive value/error queries are UNSAT. |
 | `recursive-const-identity.ss` | adversarial exact-`Const` review | `ConstList` versus `ConstPairDataList`, empty Bool-annotated list in `WriteBits`, generic pair-data list rejection by `MapData`, and symbolic-control preservation of `VList`. |
@@ -26,8 +26,10 @@ renderer or strict process boundary.
 | `solver-api-order.ss` | adversarial facade review | Compiler/solver reverse import order, named-query normalization, and the explicit checked-only solve boundary. |
 | `general-observations-z3.ss` | `ResultKinds.lean` and conservative unresolved-frontier review | Positive/literal-complement observations for every first-order result kind, higher-order and nested-higher-order rejection, explicit unresolved behavior distinct from CEK error, aggregate exclusion of the legacy timeout compiler, and CEK-error preservation at a dynamic constructor-field unfolding frontier. |
 
-The current ported suite contains 1,954 assertions. Ground and symbolic builtin tests
-pin all 65 supported builtins independently; the latter cannot pass by taking
+The current ported suite contains 1,912 assertions. Ground and symbolic builtin tests
+pin the original 65 supported builtins independently; the CIP-153 Value builtins
+are covered by the compiler's structural Value checks and experiment smoke. The
+symbolic suite cannot pass by taking
 the closed static fast path because the replaced literal survives as a named
 SMT declaration in every rendered query.
 

@@ -185,6 +185,29 @@
          (string-append
           "(define-fun " name " (" (join-space (map render-binder arguments))
           ") " (smt-sort-render sort) " " (smt-render-expr-dag body) ")")))
+      ((define-funs-rec)
+       (let ((declarations (smt-command-recursive-declarations command))
+             (bodies (smt-command-recursive-bodies command)))
+         (define (render-binder binder)
+           (string-append "(" (car binder) " "
+                          (smt-sort-render (cdr binder)) ")"))
+         (define (render-declaration declaration)
+           (string-append
+            "(" (smt-recursive-declaration-name declaration) " ("
+            (join-space
+             (map render-binder
+                  (smt-recursive-declaration-arguments declaration)))
+            ") "
+            (smt-sort-render (smt-recursive-declaration-sort declaration))
+            ")"))
+         (string-append
+          "(define-funs-rec ("
+          (join-space (map render-declaration declarations))
+          ;; Do not hoist a recursive call out of the `ite` branch that makes
+          ;; structural progress.  Global DAG lets are logically equivalent,
+          ;; but Z3's recursive-function unfolding sees the hoisted call even
+          ;; on the base case and can diverge during iterative deepening.
+          ") (" (join-space (map smt-render-expr bodies)) "))")))
       ((assert)
        (string-append "(assert "
                       (smt-render-expr-dag (vector-ref command 1)) ")"))

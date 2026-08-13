@@ -121,6 +121,11 @@ See [docs/SMT_COMPILER.md](docs/SMT_COMPILER.md) for the complete API,
 architecture, Flat-versus-text constant boundary, supported builtins,
 optimizations, examples, and porting guide.
 
+The compiler also recognizes Plutarch-style UPLC fixpoints and emits native
+SMT recursive definitions automatically. Run
+[`example-smt-native-recursion.ss`](example-smt-native-recursion.ss) for a
+fully UPLC example with both `sorted` and `length` over one symbolic list.
+
 ## Legacy symbolic compiler
 
 The APIs below describe the repository's older `(plutuss compile)` /

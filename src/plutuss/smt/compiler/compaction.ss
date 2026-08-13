@@ -11,7 +11,7 @@
 
   (define compact-kinds
     '(integer bool unit bytes string data constant-list data-list
-      pair-data-list array dynamic))
+      pair-data-list array value dynamic))
 
   (define (compact-kind value)
     (case (sym-value-tag value)
@@ -28,6 +28,7 @@
          ((data-list) 'data-list)
          ((pair-data-list) 'pair-data-list)
          ((array) 'array)
+         ((value) 'value)
          (else #f)))
       (else #f)))
 
@@ -54,6 +55,7 @@
       ((pair-data-list)
        (sym-value-constant (sym-constant-pair-data-list expression)))
       ((array) (sym-value-constant (sym-constant-array expression)))
+      ((value) (sym-value-constant (sym-constant-value expression)))
       ((dynamic) (sym-value-dynamic expression))
       (else
        (assertion-violation 'decode-kind "unknown compact kind" kind))))

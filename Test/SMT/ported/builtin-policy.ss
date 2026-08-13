@@ -26,8 +26,7 @@
     "bls12_381_millerLoop" "bls12_381_mulMlResult"
     "bls12_381_finalVerify" "keccak_256" "blake2b_224" "ripemd_160"
     "bls12_381_G1_multiScalarMul" "bls12_381_G2_multiScalarMul"
-    "serialiseData" "insertCoin" "lookupCoin" "scaleValue" "unionValue"
-    "valueContains" "valueData" "unValueData"))
+    "serialiseData" "scaleValue"))
 
 (define all-builtins
   (map bdesc-name (vector->list builtins-vector)))
@@ -78,8 +77,8 @@
              (length official-flat-builtin-names) 101)
 (check-equal 'official-flat-descriptor-order
              all-builtins official-flat-builtin-names)
-(check-equal 'supported-ledger-count (length supported-builtin-names) 65)
-(check-equal 'unsupported-ledger-count (length unsupported-builtins) 36)
+(check-equal 'supported-ledger-count (length supported-builtin-names) 71)
+(check-equal 'unsupported-ledger-count (length unsupported-builtins) 30)
 (check-true 'complete-ledger-unique (unique-strings? all-builtins))
 (check-true 'supported-ledger-unique
             (unique-strings? supported-builtin-names))
@@ -96,13 +95,13 @@
               (filter (lambda (name)
                         (and (member name supported-builtin-names) #t))
                       official-batch6))
-             5)
+             11)
 (check-equal 'batch6-unsupported-count
              (length
               (filter (lambda (name)
                         (and (member name unsupported-builtins) #t))
                       official-batch6))
-             9)
+             3)
 
 ;;; Sparse official byte fixtures cover both split BLS triples, the last
 ;;; unchanged tag, the first three reordered tail tags, and the final tag.
@@ -186,9 +185,8 @@
     "uplc_g2_add" "uplc_g2_neg" "uplc_g2_scalarMul" "uplc_g2_equal"
     "uplc_g2_hashToGroup" "uplc_g2_compress" "uplc_g2_uncompress"
     "uplc_millerLoop" "uplc_mulMlResult" "uplc_finalVerify"
-    "uplc_g1_multiScalarMul" "uplc_g2_multiScalarMul" "uplc_insertCoin"
-    "uplc_lookupCoin" "uplc_scaleValue" "uplc_unionValue"
-    "uplc_valueContains" "uplc_valueData" "uplc_unValueData"))
+    "uplc_g1_multiScalarMul" "uplc_g2_multiScalarMul"
+    "uplc_scaleValue"))
 
 (define rendered-full-prelude
   (apply string-append
@@ -197,7 +195,7 @@
               compiler-full-prelude-commands)))
 
 (check-equal 'unsupported-function-head-count
-             (length unsupported-function-heads) 36)
+             (length unsupported-function-heads) 30)
 (for-each
  (lambda (head)
    (check-false (list 'not-callable head)

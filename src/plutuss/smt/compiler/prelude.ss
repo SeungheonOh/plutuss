@@ -32,7 +32,9 @@
       list
       utf8
       advanced-bytes
-      exp-mod))
+      exp-mod
+      value
+      native-recursion))
 
   (define private-compiler-prelude-forms
     (fresh-compiler-prelude-forms))
@@ -73,6 +75,13 @@
       (data-validation data-validation-group)
       (integer-division-body uplc_tdiv uplc_tmod uplc_div uplc_mod)
       (bytes-ordering bytes_lt_at bytes_lt bytes_le)
+      (value
+       value_qty_valid value_token_map_valid value_outer_map_valid
+       value_data_valid value_token_union_defined value_outer_union_defined
+       value_token_union value_outer_union value_union_data
+       value_token_nonnegative value_outer_nonnegative value_token_lookup
+       value_outer_lookup value_token_contains value_outer_contains
+       value_contains_data value_token_put value_outer_put value_insert_data)
       (list vlist_length dlist_length vlist_drop dlist_drop vlist_index)
       (utf8
        utf8_cont valid_utf8_at valid_utf8 utf8_encode_scalar
@@ -95,14 +104,23 @@
       (exp-mod
        uplc_gcd uplc_inverse_coeff_go uplc_normalize_mod uplc_mod_inverse
        uplc_mod_pow_go uplc_mod_pow uplc_expModInteger_defined
-       uplc_expModInteger)))
+       uplc_expModInteger)
+      (native-recursion
+       native-recursion-datatype native_fuel_vlist native_fuel_dlist
+       native_fuel_dplist dplist_length dplist_drop vlist_pair_data
+       vlist_to_dplist)))
 
   (define (prelude-form-key form)
     (unless (and (list? form) (pair? form) (symbol? (car form)))
       (assertion-violation 'prelude-form-key
                            "malformed structural prelude command" form))
     (case (car form)
-      ((declare-datatypes) 'datatype-declaration)
+      ((declare-datatypes)
+       (if (and (pair? (cdr form))
+                (equal? (cadr form)
+                        '((NativeRecResult 0) (NativeFuel 0))))
+           'native-recursion-datatype
+           'datatype-declaration))
       ((define-funs-rec) 'data-validation-group)
       ((define-sort declare-sort declare-const define-fun define-fun-rec)
        (unless (and (pair? (cdr form)) (symbol? (cadr form)))
@@ -218,6 +236,15 @@
     '("vlist_length" "dlist_length" "vlist_drop" "dlist_drop"
       "vlist_index"))
 
+  (define value-names
+    '("value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
+      "value_data_valid" "value_token_union_defined"
+      "value_outer_union_defined" "value_token_union" "value_outer_union"
+      "value_union_data" "value_token_nonnegative"
+      "value_outer_nonnegative" "value_token_lookup" "value_outer_lookup"
+      "value_token_contains" "value_outer_contains" "value_contains_data"
+      "value_token_put" "value_outer_put" "value_insert_data"))
+
   (define utf8-names
     '("utf8_cont" "valid_utf8_at" "valid_utf8" "utf8_encode_scalar"
       "uplc_encodeUtf8_at" "uplc_encodeUtf8" "utf8_decode_scalar"
@@ -250,6 +277,10 @@
       "VDataList" "VPairDataList" "VPair" "VPairData" "VData" "VArray"
       "VG1" "VG2" "VMlResult" "VConstr" "VNil" "VCons"))
 
+  (define native-recursion-constructors
+    '("NativeOk" "NativeError" "NativeTimeout"
+      "NativeFuelZ" "NativeFuelS"))
+
   (define datatype-core-names
     (append
      datatype-constructors
@@ -261,6 +292,13 @@
        "vConstrTag" "vConstrFields" "vhead" "vtail" "g1_default"
        "g2_default" "ml_default")))
 
+  (define native-recursion-names
+    (append
+     native-recursion-constructors
+     '("nativeValue" "nativeFuelPred" "native_fuel_vlist"
+       "native_fuel_dlist" "native_fuel_dplist" "dplist_length"
+       "dplist_drop" "vlist_pair_data" "vlist_to_dplist")))
+
   (define coreless-names
     '("not" "and" "or" "=>" "=" "+" "-" "*" "div" "mod"
       "<" "<=" ">" ">=" "seq.++" "seq.unit" "seq.len" "seq.nth"
@@ -269,7 +307,7 @@
   (define all-needs
     '(bytes-core string-core full-core bytes-validation string-validation
       data-validation integer-division bytes-ordering list utf8
-      advanced-bytes exp-mod))
+      value advanced-bytes exp-mod native-recursion))
 
   (define (string-member? value values)
     (exists (lambda (candidate) (string=? value candidate)) values))
@@ -290,6 +328,12 @@
                         (string-append "(_ is " constructor ")")))
             datatype-constructors))
 
+  (define (native-recursion-tester-name? name)
+    (exists (lambda (constructor)
+              (string=? name
+                        (string-append "(_ is " constructor ")")))
+            native-recursion-constructors))
+
   (define (needs-of-name name)
     (cond
      ((string-member? name bytes-validation-names)
@@ -305,14 +349,20 @@
       '(bytes-core bytes-ordering))
      ((string-member? name list-names)
       '(full-core list))
+     ((string-member? name value-names)
+      '(bytes-core full-core bytes-ordering value))
      ((string-member? name utf8-names)
       '(bytes-core string-core utf8))
      ((string-member? name advanced-bytes-names)
       '(full-core advanced-bytes))
      ((string-member? name exp-mod-names)
       '(exp-mod))
+     ((or (string-member? name native-recursion-names)
+          (native-recursion-tester-name? name))
+      '(full-core native-recursion))
      ((or (string-member? name coreless-names)
-          (string-prefix? "$u$" name))
+          (string-prefix? "$u$" name)
+          (string-prefix? "$rec$" name))
       '())
      ((or (string-member? name datatype-core-names)
           (datatype-tester-name? name))
@@ -335,7 +385,7 @@
       ((string) '(string-core))
       ((data-lit data-list-lit data-pair-list-lit const-list-lit)
        '(full-core))
-      ((int bool ite) '())
+      ((int bool ite let) '())
       (else all-needs)))
 
   (define (expression-children expression)
@@ -343,6 +393,8 @@
       ((app) (vector-ref expression 2))
       ((ite) (list (vector-ref expression 1)
                    (vector-ref expression 2)
+                   (vector-ref expression 3)))
+      ((let) (list (vector-ref expression 2)
                    (vector-ref expression 3)))
       (else '())))
 
@@ -367,10 +419,12 @@
       ((string-validation) (memq 'string-validation needs))
       ((data-validation) (memq 'data-validation needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
+      ((value) (memq 'value needs))
       ((list) (memq 'list needs))
       ((utf8) (memq 'utf8 needs))
       ((advanced-bytes) (memq 'advanced-bytes needs))
       ((exp-mod) (memq 'exp-mod needs))
+      ((native-recursion) (memq 'native-recursion needs))
       (else
        (assertion-violation 'section-needed?
                             "unknown prelude section" section))))

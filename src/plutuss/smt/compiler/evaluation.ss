@@ -10,13 +10,18 @@
    compiler-builtin-name compiler-expected-arguments
    symbolic-evaluate symbolic-evaluate-list symbolic-apply symbolic-force
    symbolic-apply-list symbolic-apply-value-list symbolic-case
-   symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin)
+   symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin
+   automatic-evaluation? automatic-evaluation-outcomes
+   automatic-evaluation-definitions automatic-evaluation-native?
+   symbolic-evaluate/automatic-recursion)
   (import (chezscheme)
           (plutuss builtins)
+          (plutuss value)
           (plutuss state)
           (plutuss smt syntax)
           (plutuss smt compiler value)
-          (plutuss smt compiler compaction))
+          (plutuss smt compiler compaction)
+          (plutuss smt compiler recursion))
 
   ;;; ---- Builtin metadata and exact ground adapter -----------------------
 
@@ -277,7 +282,7 @@
         (if (= (length constants) 3)
             (let ((values (caddr constants)))
               (if (memq (exact-const-tag values)
-                        '(const-list data-list))
+                        '(const-list data-list pair-data-list))
                   (exact-success
                    (if (null? (vector-ref values 1))
                        (cadr constants) (car constants)))
@@ -297,6 +302,14 @@
                       (exact-const-data-list
                        (cons (vector-ref head 1)
                              (vector-ref tail 1))))
+                     error-outcomes))
+                ((pair-data-list)
+                 (if (exact-tag? head 'pair-data)
+                     (exact-success
+                      (exact-const-pair-data-list
+                       (cons
+                        (cons (vector-ref head 1) (vector-ref head 2))
+                        (vector-ref tail 1))))
                      error-outcomes))
                 (else error-outcomes)))
             error-outcomes))
@@ -325,6 +338,19 @@
                     (else
                      (exact-success
                       (exact-const-data-list (cdr items)))))))
+                ((pair-data-list)
+                 (let ((items (vector-ref values 1)))
+                   (cond
+                    ((string=? name "nullList")
+                     (exact-success (exact-const-bool (null? items))))
+                    ((null? items) error-outcomes)
+                    ((string=? name "headList")
+                     (exact-success
+                      (exact-const-pair-data
+                       (caar items) (cdar items))))
+                    (else
+                     (exact-success
+                      (exact-const-pair-data-list (cdr items)))))))
                 (else error-outcomes)))
             error-outcomes))
        ((string=? name "chooseData")
@@ -349,11 +375,30 @@
                     (vector-ref (car constants) 1))))
             error-outcomes))
        ((string=? name "mapData")
-        (if (and (= (length constants) 1)
-                 (exact-tag? (car constants) 'pair-data-list))
-            (exact-success
-             (exact-const-data
-              (list 'Map (vector-ref (car constants) 1))))
+        (if (= (length constants) 1)
+            (let ((entries (car constants)))
+              (case (exact-const-tag entries)
+                ((pair-data-list)
+                 (exact-success
+                  (exact-const-data
+                   (list 'Map (vector-ref entries 1)))))
+                ((const-list)
+                 (let ((items (vector-ref entries 1)))
+                   (if (for-all
+                        (lambda (item)
+                          (exact-tag? item 'pair-data))
+                        items)
+                       (exact-success
+                        (exact-const-data
+                         (list
+                          'Map
+                          (map
+                           (lambda (item)
+                             (cons (vector-ref item 1)
+                                   (vector-ref item 2)))
+                           items))))
+                       error-outcomes)))
+                (else error-outcomes)))
             error-outcomes))
        ((string=? name "listData")
         (if (and (= (length constants) 1)
@@ -368,9 +413,9 @@
                  (eq? (car (vector-ref (car constants) 1)) 'Constr))
             (let ((data (vector-ref (car constants) 1)))
               (exact-success
-               (exact-const-pair-data
-                (list 'I (cadr data))
-                (list 'List (caddr data)))))
+               (exact-const-pair
+                (exact-const-integer (cadr data))
+                (exact-const-data-list (caddr data)))))
             error-outcomes))
        ((string=? name "unMapData")
         (if (and (= (length constants) 1)
@@ -422,6 +467,10 @@
                  (exact-success
                   (exact-const-data-list
                    (drop-exact (vector-ref values 1) count))))
+                ((pair-data-list)
+                 (exact-success
+                  (exact-const-pair-data-list
+                   (drop-exact (vector-ref values 1) count))))
                 (else error-outcomes)))
             error-outcomes))
        ((string=? name "indexArray")
@@ -448,22 +497,114 @@
             error-outcomes))
        (else #f))))
 
-  (define (evaluate-static-builtin builtin arguments)
-    (or
-     (let ((constants (all-symbolic-exact-literals arguments)))
-       (and constants
-            (evaluate-exact-compound-builtin builtin constants)))
-     (let ((literals (all-symbolic-literals arguments)))
-       (and literals
-            (let ((result (evaluate-legacy-leaf-builtin builtin literals)))
-              (case (legacy-ground-result-tag result)
-                ((value)
+  (define (exact-leaf-value value expected-tag)
+    (let ((constant (symbolic-value-exact-literal value)))
+      (and constant (eq? (exact-const-tag constant) expected-tag)
+           (vector-ref constant 1))))
+
+  (define (exact-runtime-value value)
+    (and (eq? (sym-value-tag value) 'constant)
+         (let ((constant (vector-ref value 1)))
+           (and (eq? (sym-constant-tag constant) 'value)
+                (let ((expression (vector-ref constant 1)))
+                  (and (eq? (smt-expr-tag expression) 'data-lit)
+                       (guard (condition (else #f))
+                         (data->value (vector-ref expression 1)))))))))
+
+  (define (symbolic-runtime-value value)
+    (sym-value-constant
+     (sym-constant-value (smt-data-lit (value->data value)))))
+
+  ;; Exact CIP-153 calls use the same executable implementation as CEK.  This
+  ;; is both faster for concrete ScriptContexts and a differential oracle for
+  ;; the recursive SMT prelude used once any quantity/key becomes symbolic.
+  (define (evaluate-exact-value-builtin builtin arguments)
+    (let ((name (compiler-builtin-name builtin)))
+      (cond
+       ((and (string=? name "unValueData") (= (length arguments) 1))
+        (let ((data (exact-leaf-value (car arguments) 'data)))
+          (and data
+               (guard (condition (else error-outcomes))
                  (successful-outcomes
-                  (symbolic-constant-from-uplc
-                   (legacy-ground-result-value result))))
-                ((error) error-outcomes)
-                ((deferred) #f)
-                (else #f)))))))
+                  (symbolic-runtime-value (data->value data)))))))
+       ((and (string=? name "valueData") (= (length arguments) 1))
+        (let ((value (exact-runtime-value (car arguments))))
+          (and value
+               (successful-outcomes
+                (sym-value-constant
+                 (sym-constant-data
+                  (smt-data-lit (value->data value))))))))
+       ((and (string=? name "lookupCoin") (= (length arguments) 3))
+        (let ((value (exact-runtime-value (car arguments)))
+              (token (exact-leaf-value (cadr arguments) 'bytestring))
+              (currency (exact-leaf-value (caddr arguments) 'bytestring)))
+          (and value token currency
+               (successful-outcomes
+                (sym-value-constant
+                 (sym-constant-integer
+                  (smt-int
+                   (value-lookup-coin value currency token))))))))
+       ((and (string=? name "unionValue") (= (length arguments) 2))
+        (let ((right (exact-runtime-value (car arguments)))
+              (left (exact-runtime-value (cadr arguments))))
+          (and left right
+               (guard (condition (else error-outcomes))
+                 (successful-outcomes
+                  (symbolic-runtime-value (value-union left right)))))))
+       ((and (string=? name "valueContains") (= (length arguments) 2))
+        (let ((right (exact-runtime-value (car arguments)))
+              (left (exact-runtime-value (cadr arguments))))
+          (and left right
+               (guard (condition (else error-outcomes))
+                 (successful-outcomes
+                  (sym-value-constant
+                   (sym-constant-bool
+                    (smt-bool (value-contains? left right)))))))))
+       ((and (string=? name "insertCoin") (= (length arguments) 4))
+        (let ((value (exact-runtime-value (car arguments)))
+              (quantity (exact-leaf-value (cadr arguments) 'integer))
+              (token (exact-leaf-value (caddr arguments) 'bytestring))
+              (currency (exact-leaf-value (cadddr arguments) 'bytestring)))
+          (and value quantity token currency
+               (guard (condition (else error-outcomes))
+                 (value-check-qty-range quantity)
+                 (if (or (> (bytevector-length currency) 32)
+                         (> (bytevector-length token) 32))
+                     (if (= quantity 0)
+                         (successful-outcomes (symbolic-runtime-value value))
+                         error-outcomes)
+                     (successful-outcomes
+                      (symbolic-runtime-value
+                       (value-insert-coin
+                        currency token quantity value))))))))
+       (else #f))))
+
+  (define (evaluate-static-builtin builtin arguments)
+    ;; CIP-153 Value has a distinct runtime constant representation which the
+    ;; legacy leaf bridge cannot round-trip.  Its symbolic lowering below is
+    ;; exact for literal arguments too, so keep these calls out of the bridge.
+    (let ((exact-value (evaluate-exact-value-builtin builtin arguments)))
+      (or
+     exact-value
+     (and
+      (not (member (compiler-builtin-name builtin)
+                   '("insertCoin" "lookupCoin" "unionValue"
+                     "valueContains" "valueData" "unValueData")))
+      (or
+       (let ((constants (all-symbolic-exact-literals arguments)))
+         (and constants
+              (evaluate-exact-compound-builtin builtin constants)))
+       (let ((literals (all-symbolic-literals arguments)))
+         (and literals
+              (let ((result (evaluate-legacy-leaf-builtin builtin literals)))
+                (case (legacy-ground-result-tag result)
+                  ((value)
+                   (successful-outcomes
+                    (symbolic-constant-from-uplc
+                     (legacy-ground-result-value result))))
+                  ((error) error-outcomes)
+                  ((deferred) #f)
+                  (else #f))))))))))
 
   ;;; ---- Small evaluator utilities ---------------------------------------
 
@@ -519,8 +660,635 @@
     (sym-value-constant
      (sym-constant-data-list (smt-app "dtail" (list values)))))
 
+  (define-record-type
+    (native-symbolic-fuel make-native-symbolic-fuel native-symbolic-fuel?)
+    (sealed #t)
+    (opaque #t)
+    (fields
+     (immutable base native-symbolic-fuel-base)
+     (immutable depth native-symbolic-fuel-depth)
+     (immutable kind native-symbolic-fuel-kind)))
+
+  (define current-native-depth-observer
+    (make-parameter (lambda (depth) (void))))
+
   (define (valid-fuel? fuel)
-    (and (integer? fuel) (exact? fuel) (>= fuel 0)))
+    (or (and (integer? fuel) (exact? fuel) (>= fuel 0))
+        (and (native-symbolic-fuel? fuel)
+             (smt-expr? (native-symbolic-fuel-base fuel))
+             (integer? (native-symbolic-fuel-depth fuel))
+             (>= (native-symbolic-fuel-depth fuel) 0)
+             (memq (native-symbolic-fuel-kind fuel)
+                   '(integer native-list)))))
+
+  ;; Public checked entry points still supply an exact nonnegative integer.
+  ;; Generic generated recursive bodies use an SMT Int formal; structurally
+  ;; recursive list bodies use NativeFuel. CEK steps are tracked as compiler
+  ;; metadata and become one conservative guard at the generated entry point.
+  (define (semantic-fuel-step fuel continuation)
+    (cond
+     ((integer? fuel)
+      (if (= fuel 0)
+          timeout-outcomes
+          (continuation (- fuel 1))))
+     ((native-symbolic-fuel? fuel)
+      ;; During native body compilation, carry CEK depth as compiler metadata
+      ;; instead of materializing a guard and timeout branch at every UPLC
+      ;; node.  The recursive definition adds one conservative entry guard,
+      ;; while recursive calls receive the exact depth reached at their call
+      ;; site.  This keeps the generated recursive body constant-sized.
+      (let ((next-depth (+ (native-symbolic-fuel-depth fuel) 1)))
+        ((current-native-depth-observer) next-depth)
+        (continuation
+         (make-native-symbolic-fuel
+          (native-symbolic-fuel-base fuel) next-depth
+          (native-symbolic-fuel-kind fuel)))))
+     (else
+      (assertion-violation 'semantic-fuel-step "invalid symbolic fuel" fuel))))
+
+  (define-record-type
+    (native-evaluation-context make-native-evaluation-context
+                               native-evaluation-context?)
+    (fields
+     (immutable prefix native-evaluation-context-prefix)
+     (immutable bindings native-evaluation-context-bindings)
+     (immutable list-step-costs native-evaluation-context-list-step-costs)
+     (immutable list-base-costs native-evaluation-context-list-base-costs)))
+
+  (define current-native-evaluation-context (make-parameter #f))
+
+  (define (native-binding-ref context id)
+    (find (lambda (binding)
+            (= (native-recursion-binding-id binding) id))
+          (native-evaluation-context-bindings context)))
+
+  (define (native-function-name context id variant)
+    (string-append "$rec$" (native-evaluation-context-prefix context) "$"
+                   (number->string id) "$" variant))
+
+  (define (record-native-list-step-cost! context id cost)
+    (let* ((costs (native-evaluation-context-list-step-costs context))
+           (current (hashtable-ref costs id 0)))
+      (when (> cost current) (hashtable-set! costs id cost))))
+
+  (define (record-native-list-base-cost! context id cost)
+    (let* ((costs (native-evaluation-context-list-base-costs context))
+           (current (hashtable-ref costs id 0)))
+      (when (> cost current) (hashtable-set! costs id cost))))
+
+  (define-record-type
+    (native-list-budget make-native-list-budget native-list-budget?)
+    (sealed #t)
+    (opaque #t)
+    (fields (immutable count native-list-budget-count)))
+
+  (define (native-fuel-literal count)
+    (let loop ((remaining count) (result (smt-app "NativeFuelZ" '())))
+      (if (= remaining 0) result
+          (loop (- remaining 1)
+                (smt-app "NativeFuelS" (list result))))))
+
+  (define (integer-to-native-list-fuel context id fuel depth-cost)
+    (let* ((step-cost
+            (hashtable-ref
+             (native-evaluation-context-list-step-costs context) id #f))
+           (base-cost
+            (hashtable-ref
+             (native-evaluation-context-list-base-costs context) id #f))
+           (remaining (max 0 (- fuel depth-cost))))
+      (unless (and step-cost base-cost (> step-cost 0) (> base-cost 0))
+        (assertion-violation
+         'integer-to-native-list-fuel
+         "native list cost analysis was not available" id))
+      (make-native-list-budget
+       (if (< remaining base-cost)
+           0
+           (+ 1 (quotient (- remaining base-cost) step-cost))))))
+
+  ;; Native recursion is valuable only when a call actually depends on SMT
+  ;; inputs. Final UPLC often reaches a fixed point through selector chains
+  ;; over a literal Data tree. Reduce those chains back to literal compiler IR
+  ;; so exact calls can keep evaluating locally instead of turning a concrete
+  ;; Boolean control decision into an opaque three-way NativeRecResult.
+  (define native-ground-invalid (list 'native-ground-invalid))
+  (define (native-ground-invalid? value) (eq? value native-ground-invalid))
+
+  (define (native-reduce-ground-expression expression)
+    (define (data-kind expression kind)
+      (and (not (native-ground-invalid? expression))
+           (eq? (smt-expr-tag expression) 'data-lit)
+           (let ((datum (vector-ref expression 1)))
+             (and (pair? datum) (eq? (car datum) kind) datum))))
+    (define (application name arguments original)
+      (let ((first (and (pair? arguments) (car arguments))))
+        (cond
+         ((exists native-ground-invalid? arguments) native-ground-invalid)
+         ((and (string=? name "dhead") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-list-lit))
+          (if (pair? (vector-ref first 1))
+              (smt-data-lit (car (vector-ref first 1)))
+              native-ground-invalid))
+         ((and (string=? name "dtail") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-list-lit))
+          (if (pair? (vector-ref first 1))
+              (smt-data-list-lit (cdr (vector-ref first 1)))
+              native-ground-invalid))
+         ((and (string=? name "dpKey") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-pair-list-lit))
+          (if (pair? (vector-ref first 1))
+              (smt-data-lit (caar (vector-ref first 1)))
+              native-ground-invalid))
+         ((and (string=? name "dpValue") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-pair-list-lit))
+          (if (pair? (vector-ref first 1))
+              (smt-data-lit (cdar (vector-ref first 1)))
+              native-ground-invalid))
+         ((and (string=? name "dpTail") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-pair-list-lit))
+          (if (pair? (vector-ref first 1))
+              (smt-data-pair-list-lit (cdr (vector-ref first 1)))
+              native-ground-invalid))
+         ((and (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-lit)
+               (member name
+                       '("dataConstrTag" "dataConstrFields"
+                         "dataMapEntries" "dataListItems" "dataInt"
+                         "dataBytes"))
+               (not
+                (or (and (member name
+                                 '("dataConstrTag" "dataConstrFields"))
+                         (data-kind first 'Constr))
+                    (and (string=? name "dataMapEntries")
+                         (data-kind first 'Map))
+                    (and (string=? name "dataListItems")
+                         (data-kind first 'List))
+                    (and (string=? name "dataInt")
+                         (data-kind first 'I))
+                    (and (string=? name "dataBytes")
+                         (data-kind first 'B)))))
+          native-ground-invalid)
+         ((and (string=? name "dataConstrTag") (= (length arguments) 1)
+               (data-kind first 'Constr))
+          (smt-int (cadr (data-kind first 'Constr))))
+         ((and (string=? name "dataConstrFields")
+               (= (length arguments) 1) (data-kind first 'Constr))
+          (smt-data-list-lit (caddr (data-kind first 'Constr))))
+         ((and (string=? name "dataMapEntries")
+               (= (length arguments) 1) (data-kind first 'Map))
+          (smt-data-pair-list-lit (cadr (data-kind first 'Map))))
+         ((and (string=? name "dataListItems")
+               (= (length arguments) 1) (data-kind first 'List))
+          (smt-data-list-lit (cadr (data-kind first 'List))))
+         ((and (string=? name "dataInt") (= (length arguments) 1)
+               (data-kind first 'I))
+          (smt-int (cadr (data-kind first 'I))))
+         ((and (string=? name "dataBytes") (= (length arguments) 1)
+               (data-kind first 'B))
+          (smt-bytes (cadr (data-kind first 'B))))
+         ((and (string=? name "DCons") (= (length arguments) 2)
+               (eq? (smt-expr-tag (car arguments)) 'data-lit)
+               (eq? (smt-expr-tag (cadr arguments)) 'data-list-lit))
+          (smt-data-list-lit
+           (cons (vector-ref (car arguments) 1)
+                 (vector-ref (cadr arguments) 1))))
+         ((and (string=? name "DPCons") (= (length arguments) 3)
+               (eq? (smt-expr-tag (car arguments)) 'data-lit)
+               (eq? (smt-expr-tag (cadr arguments)) 'data-lit)
+               (eq? (smt-expr-tag (caddr arguments))
+                    'data-pair-list-lit))
+          (smt-data-pair-list-lit
+           (cons
+            (cons (vector-ref (car arguments) 1)
+                  (vector-ref (cadr arguments) 1))
+            (vector-ref (caddr arguments) 1))))
+         ((and (string=? name "DConstr") (= (length arguments) 2)
+               (eq? (smt-expr-tag (car arguments)) 'int)
+               (eq? (smt-expr-tag (cadr arguments)) 'data-list-lit))
+          (smt-data-lit
+           (list 'Constr (vector-ref (car arguments) 1)
+                 (vector-ref (cadr arguments) 1))))
+         ((and (string=? name "DMap") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-pair-list-lit))
+          (smt-data-lit (list 'Map (vector-ref first 1))))
+         ((and (string=? name "DList") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'data-list-lit))
+          (smt-data-lit (list 'List (vector-ref first 1))))
+         ((and (string=? name "DI") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'int))
+          (smt-data-lit (list 'I (vector-ref first 1))))
+         ((and (string=? name "DB") (= (length arguments) 1)
+               (eq? (smt-expr-tag first) 'bytes))
+          (smt-data-lit (list 'B (vector-ref first 1))))
+         ((and (string=? name "DNil") (null? arguments))
+          (smt-data-list-lit '()))
+         ((and (string=? name "DPNil") (null? arguments))
+          (smt-data-pair-list-lit '()))
+         (else (smt-app name arguments)))))
+    (case (smt-expr-tag expression)
+      ((app)
+       (let ((arguments
+              (map native-reduce-ground-expression
+                   (vector-ref expression 2))))
+         (application (vector-ref expression 1) arguments expression)))
+      ((ite)
+       (let ((condition
+              (native-reduce-ground-expression (vector-ref expression 1))))
+         (cond
+          ((native-ground-invalid? condition) native-ground-invalid)
+          ((smt-true? condition)
+           (native-reduce-ground-expression (vector-ref expression 2)))
+          ((smt-false? condition)
+           (native-reduce-ground-expression (vector-ref expression 3)))
+          (else
+           (smt-ite
+            condition
+            (native-reduce-ground-expression (vector-ref expression 2))
+            (native-reduce-ground-expression (vector-ref expression 3)))))))
+      ((let)
+       (let ((value
+              (native-reduce-ground-expression (vector-ref expression 2)))
+             (body
+              (native-reduce-ground-expression (vector-ref expression 3))))
+         (if (or (native-ground-invalid? value)
+                 (native-ground-invalid? body))
+             native-ground-invalid
+             (smt-let (vector-ref expression 1) value body))))
+      (else expression)))
+
+  (define (native-normalize-call-value value)
+    (define (wrap constructor expression)
+      (if (native-ground-invalid? expression)
+          #f
+          (sym-value-constant (constructor expression))))
+    (case (sym-value-tag value)
+      ((constant)
+       (let ((constant (vector-ref value 1)))
+         (case (sym-constant-tag constant)
+            ((integer)
+             (wrap sym-constant-integer
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((bytes)
+             (wrap sym-constant-bytes
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((string)
+             (wrap sym-constant-string
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((bool)
+             (wrap sym-constant-bool
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((data)
+             (wrap sym-constant-data
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((value)
+             (wrap sym-constant-value
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((constant-list)
+             (let ((expression
+                    (native-reduce-ground-expression
+                     (vector-ref constant 1))))
+               (and (not (native-ground-invalid? expression))
+                    (sym-value-constant
+                     (sym-constant-list expression
+                                        (vector-ref constant 2))))))
+            ((data-list)
+             (wrap sym-constant-data-list
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((pair-data-list)
+             (wrap sym-constant-pair-data-list
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            ((pair-data)
+             (let ((first
+                    (native-reduce-ground-expression
+                     (vector-ref constant 1)))
+                   (second
+                    (native-reduce-ground-expression
+                     (vector-ref constant 2))))
+               (and (not (native-ground-invalid? first))
+                    (not (native-ground-invalid? second))
+                    (sym-value-constant
+                     (sym-constant-pair-data first second)))))
+            ((array)
+             (wrap sym-constant-array
+                   (native-reduce-ground-expression
+                    (vector-ref constant 1))))
+            (else value))))
+      ((dynamic)
+       (let ((expression
+              (native-reduce-ground-expression (vector-ref value 1))))
+         (and (not (native-ground-invalid? expression))
+              (sym-value-dynamic expression))))
+      ((pair)
+       (let ((first (native-normalize-call-value (vector-ref value 1)))
+             (second (native-normalize-call-value (vector-ref value 2))))
+         (and first second (sym-value-pair first second))))
+      ((constructor)
+       (let ((tag
+              (native-reduce-ground-expression (vector-ref value 1)))
+             (fields
+              (map native-normalize-call-value (vector-ref value 2))))
+         (and (not (native-ground-invalid? tag))
+              (for-all (lambda (field) field) fields)
+              (sym-value-constructor tag fields))))
+      (else value)))
+
+  (define (bounded-native-call id arguments fuel depth-cost)
+    (let* ((context (current-native-evaluation-context))
+           (binding (and context (native-binding-ref context id)))
+           (capture-count
+            (and binding
+                 (native-recursion-binding-capture-count binding)))
+           (captures
+            (and binding
+                 (let loop ((remaining arguments) (count capture-count)
+                            (result '()))
+                   (if (= count 0) (reverse result)
+                       (loop (cdr remaining) (- count 1)
+                             (cons (car remaining) result))))))
+           (self
+            (and binding
+                 ((case (native-recursion-binding-self-style binding)
+                    ((bound) sym-value-recursive)
+                    ((redex) sym-value-fix-seed)
+                    (else
+                     (assertion-violation
+                      'bounded-native-call
+                      "unknown recursive self style")))
+                  id captures (length arguments) depth-cost)))
+           ;; The native reference replaces the fixed-combinator spine. Charge
+           ;; its conservative discovery cost before interpreting the body.
+           (remaining-fuel (max 0 (- fuel depth-cost))))
+      (unless binding
+        (assertion-violation 'bounded-native-call
+                             "unknown native recursive binding" id))
+      (symbolic-evaluate
+       remaining-fuel
+       (append (reverse arguments) (list self))
+       (native-recursion-binding-body binding))))
+
+  (define (native-result-call-value call result-kind)
+    (let ((value (smt-app "nativeValue" (list call))))
+      (case result-kind
+        ((integer)
+         (sym-value-constant
+          (sym-constant-integer (smt-app "unVInt" (list value)))))
+        ((bool)
+         (sym-value-constant
+          (sym-constant-bool (smt-app "unVBool" (list value)))))
+        ((value)
+         (sym-value-constant
+          (sym-constant-value
+           (projection-value
+            (project-value (sym-value-dynamic value))))))
+        (else (sym-value-dynamic value)))))
+
+  (define (native-result-call-outcomes call result-kind)
+    (list
+     (outcome-ok
+      (smt-is-ctor "NativeOk" call)
+      (native-result-call-value call result-kind))
+     (outcome-error (smt-is-ctor "NativeError" call))
+     (outcome-timeout (smt-is-ctor "NativeTimeout" call))))
+
+  (define (native-list-call-outcomes
+           context id call-fuel prefix-values argument result-kind)
+    (let* ((encoded-prefix (map encode-symbolic-value prefix-values))
+           (binding (native-binding-ref context id))
+           (list-shape (native-recursion-binding-list-branches binding))
+           (pair-data-list-only?
+            (eq? list-shape 'direct-pair-data-list-case))
+           (conditional-list-case?
+            (memq list-shape
+                  '(direct-list-case direct-pair-data-list-case
+                    pair-second-list-case))))
+      (define (call variant expression)
+        (let* ((budget? (native-list-budget? call-fuel))
+               (count (and budget? (native-list-budget-count call-fuel)))
+               (fuel-expression
+                (if budget?
+                    (smt-app
+                     (case (string->symbol variant)
+                       ((vlist) "native_fuel_vlist")
+                       ((dlist) "native_fuel_dlist")
+                       ((dplist) "native_fuel_dplist")
+                       (else
+                        (assertion-violation
+                         'native-list-call-outcomes
+                         "unknown typed list variant" variant)))
+                     (list expression))
+                    call-fuel))
+               (within-budget
+                (and budget?
+                     (> count 0)
+                     (smt-lt
+                      (smt-app
+                       (case (string->symbol variant)
+                         ((vlist) "vlist_length")
+                         ((dlist) "dlist_length")
+                         ((dplist) "dplist_length"))
+                       (list expression))
+                      (smt-int count))))
+               (outcomes
+                (native-result-call-outcomes
+                 (smt-app
+                  (native-function-name context id variant)
+                  (cons fuel-expression
+                        (append encoded-prefix (list expression))))
+                 result-kind)))
+          (if (not budget?)
+              outcomes
+              (if (= count 0)
+                  timeout-outcomes
+                  (append
+                   (map-outcome-path within-budget outcomes)
+                   (list (outcome-timeout (smt-not within-budget))))))))
+      (define (dispatch value)
+        (let* ((budget? (native-list-budget? call-fuel))
+               (count (and budget? (native-list-budget-count call-fuel)))
+               (is-vlist (smt-is-ctor "VList" value))
+               (is-dlist (smt-is-ctor "VDataList" value))
+               (supported (smt-or is-vlist is-dlist))
+               (fuel-expression
+                (if budget?
+                    (smt-ite
+                     is-vlist
+                     (smt-app "native_fuel_vlist"
+                              (list (smt-app "unVList" (list value))))
+                     (smt-ite
+                      is-dlist
+                      (smt-app "native_fuel_dlist"
+                               (list
+                                (smt-app "unVDataList" (list value))))
+                      (smt-app "NativeFuelZ" '())))
+                    call-fuel))
+               (within-budget
+                (and budget?
+                     (> count 0)
+                     (smt-or
+                      (smt-not supported)
+                      (smt-ite
+                       is-vlist
+                       (smt-lt
+                        (smt-app "vlist_length"
+                                 (list (smt-app "unVList" (list value))))
+                        (smt-int count))
+                       (smt-lt
+                        (smt-app "dlist_length"
+                                 (list
+                                  (smt-app "unVDataList" (list value))))
+                        (smt-int count))))))
+               (outcomes
+                (native-result-call-outcomes
+                 (smt-app
+                  (native-function-name context id "dispatch")
+                  (cons fuel-expression
+                        (append encoded-prefix (list value))))
+                 result-kind)))
+          (if (not budget?)
+              outcomes
+              (if (= count 0)
+                  timeout-outcomes
+                  (append
+                   (map-outcome-path within-budget outcomes)
+                   (list (outcome-timeout (smt-not within-budget))))))))
+      (unless (for-all (lambda (value) value) encoded-prefix)
+        (assertion-violation
+         'native-list-call-outcomes
+         "recursive list prefix contains a non-first-order value"))
+      (case (sym-value-tag argument)
+        ((constant)
+         (let ((constant (vector-ref argument 1)))
+           (case (sym-constant-tag constant)
+             ((constant-list)
+              (if pair-data-list-only?
+                  (assertion-violation
+                   'native-list-call-outcomes
+                   "pair-data-list recursion received a value list")
+                  (call "vlist" (vector-ref constant 1))))
+             ((data-list)
+              (if pair-data-list-only?
+                  (assertion-violation
+                   'native-list-call-outcomes
+                   "pair-data-list recursion received a data list")
+                  (call "dlist" (vector-ref constant 1))))
+             ((pair-data-list)
+              (if pair-data-list-only?
+                  (call "dplist" (vector-ref constant 1))
+                  (assertion-violation
+                   'native-list-call-outcomes
+                   "non-map recursion received a pair-data list")))
+             (else
+              (let ((encoded (encode-symbolic-value argument)))
+                (when conditional-list-case?
+                  (assertion-violation
+                   'native-list-call-outcomes
+                   "direct case recursion received a non-list argument"))
+                (unless encoded
+                  (assertion-violation
+                   'native-list-call-outcomes
+                   "non-list recursive argument is not first-order"))
+                (dispatch encoded))))))
+        ((dynamic)
+         ;; Keep the type split inside a compiler-generated dispatcher.  If the
+         ;; two typed calls were returned as separate symbolic outcome paths,
+         ;; top-level DAG sharing would hoist both calls above the type test and
+         ;; make Z3 unfold both recursive definitions for every candidate.
+         (if conditional-list-case?
+             (assertion-violation
+              'native-list-call-outcomes
+              "direct case recursion received a dynamically typed argument")
+             (dispatch (vector-ref argument 1))))
+        (else
+         (when conditional-list-case?
+           (assertion-violation
+            'native-list-call-outcomes
+            "direct case recursion received a non-list argument"))
+         (let ((encoded (encode-symbolic-value argument)))
+           (unless encoded
+             (assertion-violation
+              'native-list-call-outcomes
+              "recursive argument is not a first-order SMT value"))
+           (dispatch encoded))))))
+
+  (define (native-call-outcomes id arguments fuel depth-cost)
+    (let* ((context (current-native-evaluation-context))
+           (binding (and context (native-binding-ref context id))))
+      (unless binding
+        (assertion-violation 'native-call-outcomes
+                             "unknown native recursive binding" id))
+      (let* ((list-specialized?
+              (native-recursion-binding-list-specialized? binding))
+             (result-kind
+              (native-recursion-binding-result-kind binding)))
+        (if list-specialized?
+            (let* ((capture-count
+                    (native-recursion-binding-capture-count binding))
+                   (user-arity
+                    (native-recursion-binding-arity binding))
+                   (expected-count (+ capture-count user-arity))
+                   (prefix-count (- expected-count 1)))
+              (if (= (length arguments) expected-count)
+                (let ((call-fuel-expression
+                       (cond
+                        ((integer? fuel)
+                         (integer-to-native-list-fuel
+                          context id fuel depth-cost))
+                        ((and (native-symbolic-fuel? fuel)
+                              (eq? (native-symbolic-fuel-kind fuel)
+                                   'native-list))
+                         (record-native-list-step-cost!
+                          context id
+                          (+ (native-symbolic-fuel-depth fuel) depth-cost))
+                         (smt-app
+                          "nativeFuelPred"
+                          (list (native-symbolic-fuel-base fuel))))
+                        (else
+                         (assertion-violation
+                          'native-call-outcomes
+                          "list recursion received incompatible fuel" fuel)))))
+                  (native-list-call-outcomes
+                   context id call-fuel-expression
+                   (let loop ((remaining arguments) (count prefix-count)
+                              (result '()))
+                     (if (= count 0) (reverse result)
+                         (loop (cdr remaining) (- count 1)
+                               (cons (car remaining) result))))
+                   (list-ref arguments prefix-count)
+                   result-kind))
+                (assertion-violation
+                 'native-call-outcomes
+                 "list-specialized recursion has the wrong lifted arity")))
+            (let ((call-fuel-expression
+                   (cond
+                    ((integer? fuel)
+                     (smt-int (max 0 (- fuel depth-cost))))
+                    ((and (native-symbolic-fuel? fuel)
+                          (eq? (native-symbolic-fuel-kind fuel) 'integer))
+                     (smt-int-sub
+                      (native-symbolic-fuel-base fuel)
+                      (smt-int (+ (native-symbolic-fuel-depth fuel)
+                                  depth-cost))))
+                    (else
+                     (assertion-violation
+                      'native-call-outcomes
+                      "generic recursion received incompatible fuel" fuel))))
+                  (encoded (map encode-symbolic-value arguments)))
+              (unless (for-all (lambda (value) value) encoded)
+                (assertion-violation
+                 'native-call-outcomes
+                 "recursive arguments are not first-order values"))
+              (native-result-call-outcomes
+               (smt-app
+                (native-function-name context id "run")
+                (cons call-fuel-expression encoded))
+               result-kind))))))
 
   ;;; ---- Fueled symbolic evaluator ---------------------------------------
 
@@ -528,9 +1296,9 @@
     (unless (valid-fuel? fuel)
       (assertion-violation 'symbolic-evaluate
                            "fuel must be a nonnegative exact integer" fuel))
-    (if (= fuel 0)
-        timeout-outcomes
-        (let ((next (- fuel 1)))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
           (if (not (and (vector? term) (> (vector-length term) 0)))
               error-outcomes
               (case (vector-ref term 0)
@@ -568,6 +1336,20 @@
                      (successful-outcomes
                       (sym-value-delay (vector-ref term 1) environment))
                      error-outcomes))
+                ((rec-ref)
+                 (let* ((context (current-native-evaluation-context))
+                        (id (and (native-recursion-ref? term)
+                                 (native-recursion-ref-id term)))
+                        (binding (and context id
+                                      (native-binding-ref context id))))
+                   (if binding
+                       (successful-outcomes
+                        (sym-value-recursive
+                         id '()
+                         (+ (native-recursion-binding-capture-count binding)
+                            (native-recursion-binding-arity binding))
+                         (native-recursion-binding-depth-cost binding)))
+                       error-outcomes)))
                 ((app)
                  (if (= (vector-length term) 3)
                      (compact-symbolic-outcomes
@@ -635,46 +1417,83 @@
                   error-outcomes)))))))
 
   (define (symbolic-apply fuel function argument)
-    (if (= fuel 0)
-        timeout-outcomes
-        (case (sym-value-tag function)
-          ((lambda)
-           (symbolic-evaluate (- fuel 1)
-                              (cons argument (vector-ref function 2))
-                              (vector-ref function 1)))
-          ((builtin)
-           (let ((expected (vector-ref function 3)))
-             (if (or (null? expected) (not (eq? (car expected) 'value)))
-                 error-outcomes
-                 (let ((arguments (cons argument (vector-ref function 2)))
-                       (rest (cdr expected)))
-                   (if (null? rest)
-                       (symbolic-evaluate-saturated-builtin
-                        (vector-ref function 1) arguments)
-                       (successful-outcomes
-                        (sym-value-builtin
-                         (vector-ref function 1) arguments rest)))))))
-          (else error-outcomes))))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
+       (case (sym-value-tag function)
+         ((lambda)
+          (symbolic-evaluate next
+                             (cons argument (vector-ref function 2))
+                             (vector-ref function 1)))
+         ((builtin)
+          (let ((expected (vector-ref function 3)))
+            (if (or (null? expected) (not (eq? (car expected) 'value)))
+                error-outcomes
+                (let ((arguments (cons argument (vector-ref function 2)))
+                      (rest (cdr expected)))
+                  (if (null? rest)
+                      (symbolic-evaluate-saturated-builtin
+                       (vector-ref function 1) arguments)
+                      (successful-outcomes
+                       (sym-value-builtin
+                        (vector-ref function 1) arguments rest)))))))
+         ((recursive)
+          (let* ((arguments
+                  (map native-normalize-call-value
+                       (append (vector-ref function 2) (list argument))))
+                 (arity (vector-ref function 3)))
+            (if (not (for-all (lambda (value) value) arguments))
+                error-outcomes
+                (cond
+                 ((< (length arguments) arity)
+                  (successful-outcomes
+                   (sym-value-recursive
+                    (vector-ref function 1) arguments arity
+                    (vector-ref function 4))))
+                 ((= (length arguments) arity)
+                  (if (and (integer? next)
+                           (for-all symbolic-value-exact-literal arguments))
+                      (bounded-native-call
+                       (vector-ref function 1) arguments next
+                       (vector-ref function 4))
+                      (native-call-outcomes
+                       (vector-ref function 1) arguments next
+                       (vector-ref function 4))))
+                 (else error-outcomes)))))
+         ((fix-seed)
+          ;; pfix and pfixInline expose their recursive function through the
+          ;; exact self-application r r.  Any other use is outside discovery's
+          ;; conservative contract and aborts native compilation.
+          (if (and (eq? (sym-value-tag argument) 'fix-seed)
+                   (= (vector-ref function 1) (vector-ref argument 1)))
+              (successful-outcomes
+               (sym-value-recursive
+                (vector-ref function 1) (vector-ref function 2)
+                (vector-ref function 3) (vector-ref function 4)))
+              (assertion-violation
+               'symbolic-apply "invalid native fixpoint seed application")))
+         (else error-outcomes)))))
 
   (define (symbolic-force fuel value)
-    (if (= fuel 0)
-        timeout-outcomes
-        (case (sym-value-tag value)
-          ((delay)
-           (symbolic-evaluate (- fuel 1)
-                              (vector-ref value 2) (vector-ref value 1)))
-          ((builtin)
-           (let ((expected (vector-ref value 3)))
-             (if (or (null? expected) (not (eq? (car expected) 'type)))
-                 error-outcomes
-                 (let ((rest (cdr expected)))
-                   (if (null? rest)
-                       (symbolic-evaluate-saturated-builtin
-                        (vector-ref value 1) (vector-ref value 2))
-                       (successful-outcomes
-                        (sym-value-builtin
-                         (vector-ref value 1) (vector-ref value 2) rest)))))))
-          (else error-outcomes))))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
+       (case (sym-value-tag value)
+         ((delay)
+          (symbolic-evaluate next
+                             (vector-ref value 2) (vector-ref value 1)))
+         ((builtin)
+          (let ((expected (vector-ref value 3)))
+            (if (or (null? expected) (not (eq? (car expected) 'type)))
+                error-outcomes
+                (let ((rest (cdr expected)))
+                  (if (null? rest)
+                      (symbolic-evaluate-saturated-builtin
+                       (vector-ref value 1) (vector-ref value 2))
+                      (successful-outcomes
+                       (sym-value-builtin
+                        (vector-ref value 1) (vector-ref value 2) rest)))))))
+         (else error-outcomes)))))
 
   (define (symbolic-apply-list fuel function arguments)
     (if (null? arguments)
@@ -716,6 +1535,14 @@
                       (smt-app "vtail" (list values))))))))
             (branch-outcomes (list nil-branch cons-branch) '())))))
 
+  ;; Dynamic UPLC constructor fields are not the recursion being lifted.  A
+  ;; native body therefore keeps a small independent frontier for applying a
+  ;; case alternative to an unknown ValList.  Ledger constructors used by the
+  ;; target scripts are far below this limit; crossing it remains a timeout,
+  ;; never a successful proof path.
+  (define (constructor-field-unfold-fuel fuel)
+    (if (integer? fuel) fuel 32))
+
   ;;; ---- Case evaluation -------------------------------------------------
 
   (define (covered-tag-expression enumerated tag)
@@ -723,34 +1550,50 @@
      (map (lambda (entry) (smt-eq tag (smt-int (car entry)))) enumerated)))
 
   (define (case-constructor fuel environment tag fields alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
-           (branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-eq tag (smt-int (car entry)))
-                (bind-outcomes
-                 (symbolic-evaluate fuel environment (cdr entry))
-                 (lambda (alternative)
-                   (symbolic-apply-list fuel alternative fields)))))
-             enumerated)))
-      (branch-outcomes
-       branches
-       (list (smt-not (covered-tag-expression enumerated tag))))))
+    (if (eq? (smt-expr-tag tag) 'int)
+        (let* ((index (vector-ref tag 1))
+               (alternative (list-ref/option alternatives index)))
+          (if (and (>= index 0) alternative)
+              (bind-outcomes
+               (symbolic-evaluate fuel environment alternative)
+               (lambda (function)
+                 (symbolic-apply-list fuel function fields)))
+              error-outcomes))
+        (let* ((enumerated (enumerate-values alternatives))
+               (branches
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-eq tag (smt-int (car entry)))
+                    (bind-outcomes
+                     (symbolic-evaluate fuel environment (cdr entry))
+                     (lambda (alternative)
+                       (symbolic-apply-list fuel alternative fields)))))
+                 enumerated)))
+          (branch-outcomes
+           branches
+           (list (smt-not (covered-tag-expression enumerated tag)))))))
 
   (define (case-bool fuel environment expression alternatives)
     (if (> (length alternatives) 2)
         error-outcomes
-        (let* ((tag (smt-ite expression (smt-int 1) (smt-int 0)))
+        (if (eq? (smt-expr-tag expression) 'bool)
+            (let ((alternative
+                   (list-ref/option
+                    alternatives (if (vector-ref expression 1) 1 0))))
+              (if alternative
+                  (symbolic-evaluate fuel environment alternative)
+                  error-outcomes))
+            (let* ((tag (smt-ite expression (smt-int 1) (smt-int 0)))
                (enumerated (enumerate-values alternatives))
                (branches
                 (map (lambda (entry)
                        (cons (smt-eq tag (smt-int (car entry)))
                              (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
-          (branch-outcomes
-           branches
-           (list (smt-not (covered-tag-expression enumerated tag)))))))
+              (branch-outcomes
+               branches
+               (list (smt-not (covered-tag-expression enumerated tag))))))))
 
   (define (case-unit fuel environment alternatives)
     (if (> (length alternatives) 1)
@@ -761,7 +1604,13 @@
               error-outcomes))))
 
   (define (case-integer fuel environment expression alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
+    (if (eq? (smt-expr-tag expression) 'int)
+        (let* ((index (vector-ref expression 1))
+               (alternative (list-ref/option alternatives index)))
+          (if (and (>= index 0) alternative)
+              (symbolic-evaluate fuel environment alternative)
+              error-outcomes))
+        (let* ((enumerated (enumerate-values alternatives))
            (branches
             (map (lambda (entry)
                    (cons
@@ -772,40 +1621,99 @@
            (covered
             (smt-and (nonnegative-guard expression)
                      (covered-tag-expression enumerated expression))))
-      (branch-outcomes branches (list (smt-not covered)))))
+          (branch-outcomes branches (list (smt-not covered))))))
 
   (define (case-list fuel environment expression alternatives data?)
     (if (> (length alternatives) 2)
         error-outcomes
         (let* ((nil-name (if data? "DNil" "VNil"))
+               (nil-test (smt-is-ctor nil-name expression))
                (nil-alternative (list-ref/option alternatives 1))
-               (cons-alternative (list-ref/option alternatives 0))
-               (nil-branch
-                (if nil-alternative
-                    (list
-                     (cons (smt-is-ctor nil-name expression)
-                           (symbolic-evaluate fuel environment nil-alternative)))
-                    '()))
-               (cons-branch
-                (if cons-alternative
-                    (list
-                     (cons
-                      (smt-not (smt-is-ctor nil-name expression))
-                      (bind-outcomes
-                       (symbolic-evaluate fuel environment cons-alternative)
-                       (lambda (alternative)
-                         (symbolic-apply-list
-                          fuel alternative
-                          (if data?
-                              (list (field-from-data-list expression)
-                                    (tail-from-data-list expression))
-                              (list (field-from-value-list expression)
-                                    (tail-from-value-list expression))))))))
-                    '()))
-               (branches (append cons-branch nil-branch)))
-          (branch-outcomes
-           branches
-           (list (smt-not (smt-any (map car branches))))))))
+               (cons-alternative (list-ref/option alternatives 0)))
+          (define (evaluate-cons)
+            (bind-outcomes
+             (symbolic-evaluate fuel environment cons-alternative)
+             (lambda (alternative)
+               (symbolic-apply-list
+                fuel alternative
+                (if data?
+                    (list (field-from-data-list expression)
+                          (tail-from-data-list expression))
+                    (list (field-from-value-list expression)
+                          (tail-from-value-list expression)))))))
+          (cond
+           ((smt-true? nil-test)
+            (if nil-alternative
+                (symbolic-evaluate fuel environment nil-alternative)
+                error-outcomes))
+           ((smt-false? nil-test)
+            (if cons-alternative
+                (evaluate-cons)
+                error-outcomes))
+           (else
+            (let* ((nil-branch
+                    (if nil-alternative
+                        (list
+                         (cons
+                          nil-test
+                          (symbolic-evaluate
+                           fuel environment nil-alternative)))
+                        '()))
+                   (cons-branch
+                    (if cons-alternative
+                        (list
+                         (cons
+                          (smt-not nil-test)
+                          (evaluate-cons)))
+                        '()))
+                   (branches (append cons-branch nil-branch)))
+              (branch-outcomes
+               branches
+               (list (smt-not (smt-any (map car branches)))))))))))
+
+  (define (case-pair-data-list fuel environment expression alternatives)
+    (if (> (length alternatives) 2)
+        error-outcomes
+        (let* ((nil-test (smt-is-ctor "DPNil" expression))
+               (nil-alternative (list-ref/option alternatives 1))
+               (cons-alternative (list-ref/option alternatives 0)))
+          (define (evaluate-cons)
+            (bind-outcomes
+             (symbolic-evaluate fuel environment cons-alternative)
+             (lambda (alternative)
+               (symbolic-apply-list
+                fuel alternative
+                (list
+                 (sym-value-constant
+                  (sym-constant-pair-data
+                   (smt-app "dpKey" (list expression))
+                   (smt-app "dpValue" (list expression))))
+                 (sym-value-constant
+                  (sym-constant-pair-data-list
+                   (smt-app "dpTail" (list expression)))))))))
+          (cond
+           ((smt-true? nil-test)
+            (if nil-alternative
+                (symbolic-evaluate fuel environment nil-alternative)
+                error-outcomes))
+           ((smt-false? nil-test)
+            (if cons-alternative (evaluate-cons) error-outcomes))
+           (else
+            (let* ((nil-branch
+                    (if nil-alternative
+                        (list
+                         (cons nil-test
+                               (symbolic-evaluate
+                                fuel environment nil-alternative)))
+                        '()))
+                   (cons-branch
+                    (if cons-alternative
+                        (list (cons (smt-not nil-test) (evaluate-cons)))
+                        '()))
+                   (branches (append cons-branch nil-branch)))
+              (branch-outcomes
+               branches
+               (list (smt-not (smt-any (map car branches)))))))))))
 
   (define (case-pair fuel environment first second alternatives)
     (if (> (length alternatives) 1)
@@ -891,7 +1799,7 @@
                  (symbolic-evaluate fuel environment (cdr entry))
                  (lambda (alternative)
                    (symbolic-apply-value-list
-                    fuel fuel alternative
+                    fuel (constructor-field-unfold-fuel fuel) alternative
                     (smt-app "vConstrFields" (list value)))))))
              enumerated))
            (constructor-error
@@ -1016,8 +1924,11 @@
            ((data-list)
             (case-list fuel environment (vector-ref constant 1)
                        alternatives #t))
+           ((pair-data-list)
+            (case-pair-data-list
+             fuel environment (vector-ref constant 1) alternatives))
            ((pair-data)
-            (case-pair
+           (case-pair
              fuel environment
              (sym-value-constant
               (sym-constant-data (vector-ref constant 1)))
@@ -1274,126 +2185,189 @@
                    (projection-guard data-pair)))))))
      (else #f)))
 
+  (define (symbolic-choose-list arguments)
+    (let* ((cons-case (car arguments))
+           (nil-case (cadr arguments))
+           (values (caddr arguments))
+           (data-list (project-data-list values))
+           (pair-data-list (project-pair-data-list values))
+           (constant-list (project-constant-list values))
+           (nil-outcome
+            (outcome-ok
+             (smt-and (projection-guard constant-list)
+                      (smt-is-ctor "VNil"
+                                   (projection-value constant-list)))
+             nil-case))
+           (cons-outcome
+            (outcome-ok
+             (smt-and (projection-guard constant-list)
+                      (smt-not
+                       (smt-is-ctor "VNil"
+                                    (projection-value constant-list))))
+             cons-case)))
+      (append
+       (list
+        (outcome-ok
+         (smt-and (projection-guard data-list)
+                  (smt-is-ctor "DNil" (projection-value data-list)))
+         nil-case)
+        (outcome-ok
+         (smt-and (projection-guard data-list)
+                  (smt-not
+                   (smt-is-ctor "DNil" (projection-value data-list))))
+         cons-case)
+        (outcome-ok
+         (smt-and (projection-guard pair-data-list)
+                  (smt-is-ctor "DPNil" (projection-value pair-data-list)))
+         nil-case)
+        (outcome-ok
+         (smt-and (projection-guard pair-data-list)
+                  (smt-not
+                   (smt-is-ctor "DPNil"
+                                (projection-value pair-data-list))))
+         cons-case))
+       (constant-list-branches
+        (known-symbolic-constant-list-length values)
+        nil-outcome cons-outcome)
+       (list
+        (outcome-error
+         (smt-not
+          (smt-or (projection-guard data-list)
+                  (smt-or (projection-guard pair-data-list)
+                          (projection-guard constant-list)))))))))
+
+  (define (symbolic-mk-cons arguments)
+    (let* ((tail (car arguments))
+           (head (cadr arguments))
+           (data-list (project-data-list tail))
+           (head-data (project-data head))
+           (pair-data-list (project-pair-data-list tail))
+           (head-pair-data (project-pair-data head))
+           (constant-list (project-constant-list tail))
+           (head-value (project-constant-value head))
+           (data-ok
+            (smt-and (projection-guard data-list)
+                     (projection-guard head-data)))
+           (pair-data-ok
+            (smt-and (projection-guard pair-data-list)
+                     (projection-guard head-pair-data)))
+           (constant-ok
+            (smt-and (projection-guard constant-list)
+                     (projection-guard head-value))))
+      (list
+       (outcome-ok
+        data-ok
+        (sym-value-constant
+         (sym-constant-data-list
+          (smt-app "DCons"
+                   (list (projection-value head-data)
+                         (projection-value data-list))))))
+       (outcome-ok
+        pair-data-ok
+        (sym-value-constant
+         (sym-constant-pair-data-list
+          (smt-app "DPCons"
+                   (list (car (projection-value head-pair-data))
+                         (cdr (projection-value head-pair-data))
+                         (projection-value pair-data-list))))))
+       (outcome-ok
+        constant-ok
+        (constant-list-cons-value (projection-value head-value) tail))
+       (outcome-error
+        (smt-not (smt-or data-ok
+                         (smt-or pair-data-ok constant-ok)))))))
+
+  (define (symbolic-list-accessor name arguments)
+    (let* ((values (car arguments))
+           (data-list (project-data-list values))
+           (pair-data-list (project-pair-data-list values))
+           (constant-list (project-constant-list values))
+           (data-nonempty
+            (smt-and (projection-guard data-list)
+                     (smt-not
+                      (smt-is-ctor "DNil" (projection-value data-list)))))
+           (pair-data-nonempty
+            (smt-and (projection-guard pair-data-list)
+                     (smt-not
+                      (smt-is-ctor "DPNil"
+                                   (projection-value pair-data-list)))))
+           (constant-nonempty
+            (smt-and (projection-guard constant-list)
+                     (smt-not
+                      (smt-is-ctor "VNil"
+                                   (projection-value constant-list)))))
+           (nonempty-error
+            (outcome-error
+             (smt-not
+              (smt-or data-nonempty
+                      (smt-or pair-data-nonempty constant-nonempty)))))
+           (projectable-error
+            (outcome-error
+             (smt-not
+              (smt-or (projection-guard data-list)
+                      (smt-or (projection-guard pair-data-list)
+                              (projection-guard constant-list)))))))
+      (cond
+       ((string=? name "headList")
+        (list
+         (outcome-ok
+          data-nonempty
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app "dhead" (list (projection-value data-list))))))
+         (outcome-ok
+          pair-data-nonempty
+          (sym-value-constant
+           (sym-constant-pair-data
+            (smt-app "dpKey" (list (projection-value pair-data-list)))
+            (smt-app "dpValue" (list (projection-value pair-data-list))))))
+         (outcome-ok
+          constant-nonempty
+          (sym-value-dynamic
+           (smt-app "vhead" (list (projection-value constant-list)))))
+         nonempty-error))
+       ((string=? name "tailList")
+        (list
+         (outcome-ok
+          data-nonempty
+          (sym-value-constant
+           (sym-constant-data-list
+            (smt-app "dtail" (list (projection-value data-list))))))
+         (outcome-ok
+          pair-data-nonempty
+          (sym-value-constant
+           (sym-constant-pair-data-list
+            (smt-app "dpTail" (list (projection-value pair-data-list))))))
+         (outcome-ok constant-nonempty (constant-list-tail-value values))
+         nonempty-error))
+       (else
+        (list
+         (outcome-ok
+          (projection-guard data-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "DNil" (projection-value data-list)))))
+         (outcome-ok
+          (projection-guard pair-data-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "DPNil" (projection-value pair-data-list)))))
+         (outcome-ok
+          (projection-guard constant-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "VNil" (projection-value constant-list)))))
+         projectable-error)))))
+
   (define (symbolic-lists name arguments)
     (cond
      ((and (string=? name "chooseList") (= (length arguments) 3))
-      (let* ((cons-case (car arguments))
-             (nil-case (cadr arguments))
-             (values (caddr arguments))
-             (data-list (project-data-list values))
-             (constant-list (project-constant-list values))
-             (data-branches
-              (list
-               (outcome-ok
-                (smt-and (projection-guard data-list)
-                         (smt-is-ctor "DNil" (projection-value data-list)))
-                nil-case)
-               (outcome-ok
-                (smt-and (projection-guard data-list)
-                         (smt-not
-                          (smt-is-ctor "DNil" (projection-value data-list))))
-                cons-case)))
-             (nil-outcome
-              (outcome-ok
-               (smt-and (projection-guard constant-list)
-                        (smt-is-ctor "VNil"
-                                     (projection-value constant-list)))
-               nil-case))
-             (cons-outcome
-              (outcome-ok
-               (smt-and (projection-guard constant-list)
-                        (smt-not
-                         (smt-is-ctor "VNil"
-                                      (projection-value constant-list))))
-               cons-case)))
-        (append
-         data-branches
-         (constant-list-branches
-          (known-symbolic-constant-list-length values)
-          nil-outcome cons-outcome)
-         (list
-          (outcome-error
-           (smt-not
-            (smt-or (projection-guard data-list)
-                    (projection-guard constant-list))))))))
+      (symbolic-choose-list arguments))
      ((and (string=? name "mkCons") (= (length arguments) 2))
-      (let* ((tail (car arguments)) (head (cadr arguments))
-             (data-list (project-data-list tail))
-             (head-data (project-data head))
-             (constant-list (project-constant-list tail))
-             (head-value (project-constant-value head))
-             (data-ok
-              (smt-and (projection-guard data-list)
-                       (projection-guard head-data)))
-             (constant-ok
-              (smt-and (projection-guard constant-list)
-                       (projection-guard head-value))))
-        (list
-         (outcome-ok
-          data-ok
-          (sym-value-constant
-           (sym-constant-data-list
-            (smt-app "DCons"
-                     (list (projection-value head-data)
-                           (projection-value data-list))))))
-         (outcome-ok
-          constant-ok
-          (constant-list-cons-value (projection-value head-value) tail))
-         (outcome-error (smt-not (smt-or data-ok constant-ok))))))
+      (symbolic-mk-cons arguments))
      ((and (member name '("headList" "tailList" "nullList"))
            (= (length arguments) 1))
-      (let* ((values (car arguments))
-             (data-list (project-data-list values))
-             (constant-list (project-constant-list values))
-             (data-nonempty
-              (smt-and (projection-guard data-list)
-                       (smt-not
-                        (smt-is-ctor "DNil" (projection-value data-list)))))
-             (constant-nonempty
-              (smt-and (projection-guard constant-list)
-                       (smt-not
-                        (smt-is-ctor "VNil"
-                                     (projection-value constant-list))))))
-        (cond
-         ((string=? name "headList")
-          (list
-           (outcome-ok
-            data-nonempty
-            (sym-value-constant
-             (sym-constant-data
-              (smt-app "dhead" (list (projection-value data-list))))))
-           (outcome-ok
-            constant-nonempty
-            (sym-value-dynamic
-             (smt-app "vhead" (list (projection-value constant-list)))))
-           (outcome-error
-            (smt-not (smt-or data-nonempty constant-nonempty)))))
-         ((string=? name "tailList")
-          (list
-           (outcome-ok
-            data-nonempty
-            (sym-value-constant
-             (sym-constant-data-list
-              (smt-app "dtail" (list (projection-value data-list))))))
-           (outcome-ok constant-nonempty (constant-list-tail-value values))
-           (outcome-error
-            (smt-not (smt-or data-nonempty constant-nonempty)))))
-         (else
-          (list
-           (outcome-ok
-            (projection-guard data-list)
-            (sym-value-constant
-             (sym-constant-bool
-              (smt-is-ctor "DNil" (projection-value data-list)))))
-           (outcome-ok
-            (projection-guard constant-list)
-            (sym-value-constant
-             (sym-constant-bool
-              (smt-is-ctor "VNil" (projection-value constant-list)))))
-           (outcome-error
-            (smt-not
-             (smt-or (projection-guard data-list)
-                     (projection-guard constant-list)))))))))
+      (symbolic-list-accessor name arguments))
      (else #f)))
 
   (define (symbolic-data-builtins name arguments)
@@ -1436,11 +2410,32 @@
           (project-integer tag) (project-data-list fields))
          sym-constant-data)))
      ((and (string=? name "mapData") (= (length arguments) 1))
-      (checked-constant
-       (projection-map
-        (lambda (pairs) (smt-app "DMap" (list pairs)))
-        (project-pair-data-list (car arguments)))
-       sym-constant-data))
+      (let* ((value (car arguments))
+             (pairs (project-pair-data-list value))
+             (generic (project-constant-list value))
+             (generic-valid
+              (smt-and
+               (projection-guard generic)
+               (smt-app "vlist_pair_data"
+                        (list (projection-value generic)))))
+             (accepted
+              (smt-or (projection-guard pairs) generic-valid)))
+        (list
+         (outcome-ok
+          (projection-guard pairs)
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app "DMap" (list (projection-value pairs))))))
+         (outcome-ok
+          generic-valid
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app
+             "DMap"
+             (list
+              (smt-app "vlist_to_dplist"
+                       (list (projection-value generic))))))))
+         (outcome-error (smt-not accepted)))))
      ((and (string=? name "listData") (= (length arguments) 1))
       (checked-constant
        (projection-map
@@ -1474,13 +2469,17 @@
                 (value
                  (cond
                   ((string=? name "unConstrData")
-                   (sym-value-constant
-                    (sym-constant-pair-data
-                     (smt-app "DI"
-                              (list (smt-app "dataConstrTag" (list data))))
-                     (smt-app "DList"
-                              (list (smt-app "dataConstrFields"
-                                             (list data)))))))
+                   ;; UPLC unConstrData returns Pair Integer (List Data), not
+                   ;; Pair Data Data.  Preserve those component types so the
+                   ;; ordinary forced fstPair/sndPair followed by headList is
+                   ;; usable by ScriptContext decoders.
+                   (sym-value-pair
+                    (sym-value-constant
+                     (sym-constant-integer
+                      (smt-app "dataConstrTag" (list data))))
+                    (sym-value-constant
+                     (sym-constant-data-list
+                      (smt-app "dataConstrFields" (list data))))))
                   ((string=? name "unMapData")
                    (sym-value-constant
                     (sym-constant-pair-data-list
@@ -1732,7 +2731,13 @@
               (projection-map2
                (lambda (count values)
                  (smt-app "dlist_drop" (list count values)))
-               (project-integer count) (project-data-list values))))
+               (project-integer count) (project-data-list values)))
+             (pair-data-list
+              (projection-map2
+               (lambda (count values)
+                 (smt-app "dplist_drop" (list count values)))
+               (project-integer count)
+               (project-pair-data-list values))))
         (list
          (outcome-ok
           (projection-guard constant-list)
@@ -1743,10 +2748,17 @@
           (projection-guard data-list)
           (sym-value-constant
            (sym-constant-data-list (projection-value data-list))))
+         (outcome-ok
+          (projection-guard pair-data-list)
+          (sym-value-constant
+           (sym-constant-pair-data-list
+            (projection-value pair-data-list))))
          (outcome-error
           (smt-not
-           (smt-or (projection-guard constant-list)
-                   (projection-guard data-list)))))))
+           (smt-or
+            (projection-guard constant-list)
+            (smt-or (projection-guard data-list)
+                    (projection-guard pair-data-list))))))))
      ((and (string=? name "indexArray") (= (length arguments) 2))
       (let* ((index (car arguments)) (array (cadr arguments))
              (projected
@@ -1781,13 +2793,141 @@
        (project-constant-list (car arguments)) sym-constant-array))
      (else #f)))
 
+  ;; CIP-153 Value is kept as its canonical Data map in the symbolic IR.  The
+  ;; fixed prelude implements the same sorted-map operations and signed-128
+  ;; quantity checks as the executable builtin layer.
+  (define (symbolic-value-builtins name arguments)
+    (cond
+     ((and (string=? name "unValueData") (= (length arguments) 1))
+      (let* ((data (project-data (car arguments)))
+             (expression (projection-value data))
+             (valid
+              (smt-and
+               (projection-guard data)
+               (smt-app "value_data_valid" (list expression)))))
+        (list
+         (outcome-ok
+          valid
+          (sym-value-constant (sym-constant-value expression)))
+         (outcome-error (smt-not valid)))))
+     ((and (string=? name "valueData") (= (length arguments) 1))
+      (checked-constant
+       (project-value (car arguments)) sym-constant-data))
+     ((and (string=? name "lookupCoin") (= (length arguments) 3))
+      ;; CEK arguments are stored newest-first: Value, token, currency.
+      (let* ((value (project-value (car arguments)))
+             (token (project-bytes (cadr arguments)))
+             (currency (project-bytes (caddr arguments)))
+             (value-expression (projection-value value))
+             (token-expression (projection-value token))
+             (currency-expression (projection-value currency))
+             (defined
+              (smt-all
+               (list (projection-guard value)
+                     (projection-guard token)
+                     (projection-guard currency)))))
+        (list
+         (outcome-ok
+          defined
+          (sym-value-constant
+           (sym-constant-integer
+            (smt-app
+             "value_outer_lookup"
+             (list
+              (smt-app "dataMapEntries" (list value-expression))
+              currency-expression token-expression)))))
+         (outcome-error (smt-not defined)))))
+     ((and (string=? name "unionValue") (= (length arguments) 2))
+      (let* ((right (project-value (car arguments)))
+             (left (project-value (cadr arguments)))
+             (left-expression (projection-value left))
+             (right-expression (projection-value right))
+             (defined
+              (smt-all
+               (list
+                (projection-guard left)
+                (projection-guard right)
+                (smt-app
+                 "value_outer_union_defined"
+                 (list
+                  (smt-app "dataMapEntries" (list left-expression))
+                  (smt-app "dataMapEntries" (list right-expression))))))))
+        (list
+         (outcome-ok
+          defined
+          (sym-value-constant
+           (sym-constant-value
+            (smt-app "value_union_data"
+                     (list left-expression right-expression)))))
+         (outcome-error (smt-not defined)))))
+     ((and (string=? name "valueContains") (= (length arguments) 2))
+      (let* ((right (project-value (car arguments)))
+             (left (project-value (cadr arguments)))
+             (left-expression (projection-value left))
+             (right-expression (projection-value right))
+              (defined
+              (smt-all
+               (list
+                (projection-guard left)
+                (projection-guard right)
+                (smt-app
+                 "value_outer_nonnegative"
+                 (list (smt-app "dataMapEntries" (list left-expression))))
+                (smt-app
+                 "value_outer_nonnegative"
+                 (list (smt-app "dataMapEntries" (list right-expression))))))))
+        (list
+         (outcome-ok
+          defined
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-app "value_contains_data"
+                     (list left-expression right-expression)))))
+         (outcome-error (smt-not defined)))))
+     ((and (string=? name "insertCoin") (= (length arguments) 4))
+      (let* ((value (project-value (car arguments)))
+             (quantity (project-integer (cadr arguments)))
+             (token (project-bytes (caddr arguments)))
+             (currency (project-bytes (cadddr arguments)))
+             (value-expression (projection-value value))
+             (quantity-expression (projection-value quantity))
+             (token-expression (projection-value token))
+             (currency-expression (projection-value currency))
+             (defined
+              (smt-all
+               (list
+                (projection-guard value)
+                (projection-guard quantity)
+                (projection-guard token)
+                (projection-guard currency)
+                (smt-or
+                 (smt-eq quantity-expression (smt-int 0))
+                 (smt-all
+                  (list
+                   (smt-le (smt-app "seq.len" (list currency-expression))
+                           (smt-int 32))
+                   (smt-le (smt-app "seq.len" (list token-expression))
+                           (smt-int 32))
+                   (smt-app "value_qty_valid"
+                            (list quantity-expression)))))))))
+        (list
+         (outcome-ok
+          defined
+          (sym-value-constant
+           (sym-constant-value
+            (smt-app
+             "value_insert_data"
+             (list currency-expression token-expression
+                   quantity-expression value-expression)))))
+         (outcome-error (smt-not defined)))))
+     (else #f)))
+
   (define unsupported-builtin-names
     '("sha2_256" "sha3_256" "blake2b_256"
       "verifyEd25519Signature" "serialiseData"
       "verifyEcdsaSecp256k1Signature" "verifySchnorrSecp256k1Signature"
       "keccak_256" "blake2b_224" "ripemd_160"
-      "insertCoin" "lookupCoin" "unionValue" "valueContains"
-      "valueData" "unValueData" "scaleValue"
+      "scaleValue"
       "bls12_381_G1_add" "bls12_381_G1_neg"
       "bls12_381_G1_scalarMul" "bls12_381_G1_equal"
       "bls12_381_G1_compress" "bls12_381_G1_uncompress"
@@ -1832,6 +2972,10 @@
   (define array-list-builtin-names
     '("dropList" "indexArray" "lengthOfArray" "listToArray"))
 
+  (define value-builtin-names
+    '("insertCoin" "lookupCoin" "unionValue" "valueContains" "valueData"
+      "unValueData"))
+
   (define (symbolic-evaluate-builtin builtin arguments)
     (let ((name (compiler-builtin-name builtin)))
       (cond
@@ -1851,6 +2995,948 @@
         (or (symbolic-advanced-bytes name arguments) error-outcomes))
        ((member name array-list-builtin-names)
         (or (symbolic-list-array-builtins name arguments) error-outcomes))
+       ((member name value-builtin-names)
+        (or (symbolic-value-builtins name arguments) error-outcomes))
        ((member name unsupported-builtin-names) timeout-outcomes)
        (else error-outcomes))))
+
+  ;;; ---- Automatic native-recursion compilation -------------------------
+
+  (define-record-type
+    (automatic-evaluation make-automatic-evaluation automatic-evaluation?)
+    (sealed #t)
+    (opaque #t)
+    (fields
+     (immutable outcomes automatic-evaluation-outcomes)
+     (immutable definitions automatic-evaluation-definitions)
+     (immutable native? automatic-evaluation-native?)))
+
+  (define (native-prefix-string prefix)
+    (unless (and (integer? prefix) (exact? prefix) (>= prefix 0))
+      (assertion-violation
+       'symbolic-evaluate/automatic-recursion
+       "native recursion namespace must be a nonnegative exact integer"
+       prefix))
+    (number->string prefix))
+
+  (define (native-binder-name prefix id role index)
+    ;; Stay in the compiler-owned `$u$` namespace without paying the much
+    ;; larger character-code expansion of `smt-sanitize` for internal names.
+    (string-append "$u$9_" prefix "_" (number->string id) "_"
+                   (cond ((string=? role "fuel") "0")
+                         ((string=? role "argument") "1")
+                         (else "2")) "_"
+                   (number->string index)))
+
+  (define (native-outcome-expression outcome)
+    (case (outcome-tag outcome)
+      ((ok)
+       (let ((encoded (encode-symbolic-value (outcome-value outcome))))
+         ;; A polymorphic UPLC case can be under-applied for malformed dynamic
+         ;; constructor fields and temporarily return a closure.  SMT Val is
+         ;; deliberately first-order, so preserve that path as unresolved;
+         ;; well-shaped ledger constructors still take the encodable branch.
+         (if encoded
+             (smt-app "NativeOk" (list encoded))
+             (smt-app "NativeTimeout" '()))))
+      ((error) (smt-app "NativeError" '()))
+      ((timeout) (smt-app "NativeTimeout" '()))
+      (else
+       (assertion-violation
+        'symbolic-evaluate/automatic-recursion
+        "invalid recursive symbolic outcome" outcome))))
+
+  (define (native-result-body outcomes)
+    (fold-right
+     (lambda (outcome rest)
+       (smt-smart-ite (smt-simplify-bool (outcome-path outcome))
+                 (native-outcome-expression outcome)
+                 rest))
+     (smt-app "NativeTimeout" '())
+     outcomes))
+
+  ;; Outcome paths and value projections deliberately share the same call
+  ;; node.  Preserve that sharing explicitly inside the selected UPLC branch:
+  ;; otherwise Z3 treats the success test, error test, and projection as
+  ;; independent recursive unfoldings.  The ordinary DAG renderer cannot do
+  ;; this globally because hoisting the call above the base-case `ite` forces
+  ;; unfolding even for an empty list.
+  (define (share-native-recursive-calls context id variant expression)
+    (let ((target-name
+           (native-function-name context id (symbol->string variant)))
+          (counts (make-eq-hashtable))
+          (seen (make-eq-hashtable))
+          (reverse-order '()))
+      (define (target-call? current)
+        (and (smt-expr? current)
+             (eq? (smt-expr-tag current) 'app)
+             (string=? (vector-ref current 1) target-name)))
+      (define (children current)
+        (case (smt-expr-tag current)
+          ((app) (vector-ref current 2))
+          ((ite) (list (vector-ref current 1)
+                       (vector-ref current 2)
+                       (vector-ref current 3)))
+          ((let) (list (vector-ref current 2)
+                       (vector-ref current 3)))
+          (else '())))
+      (define (scan current)
+        (when (target-call? current)
+          (let ((count (hashtable-ref counts current 0)))
+            (hashtable-set! counts current (+ count 1))
+            (when (= count 0)
+              (set! reverse-order (cons current reverse-order)))))
+        (unless (hashtable-ref seen current #f)
+          (hashtable-set! seen current #t)
+          (for-each scan (children current))))
+      (define (replace current target replacement)
+        (cond
+         ((eq? current target) replacement)
+         ((eq? (smt-expr-tag current) 'app)
+          (smt-app
+           (vector-ref current 1)
+           (map (lambda (child) (replace child target replacement))
+                (vector-ref current 2))))
+         ((eq? (smt-expr-tag current) 'ite)
+          (smt-ite
+           (replace (vector-ref current 1) target replacement)
+           (replace (vector-ref current 2) target replacement)
+           (replace (vector-ref current 3) target replacement)))
+         ((eq? (smt-expr-tag current) 'let)
+          (smt-let
+           (vector-ref current 1)
+           (replace (vector-ref current 2) target replacement)
+           (replace (vector-ref current 3) target replacement)))
+         (else current)))
+      (scan expression)
+      (let loop ((remaining
+                  (filter
+                   (lambda (call) (> (hashtable-ref counts call 0) 1))
+                   (reverse reverse-order)))
+                 (index 0)
+                 (result expression))
+        (if (null? remaining) result
+            (let ((name
+                   (native-binder-name
+                    (native-evaluation-context-prefix context)
+                    id "shared" index)))
+              (loop
+               (cdr remaining) (+ index 1)
+               (smt-let
+                name (car remaining)
+                (replace result (car remaining) (smt-sym name)))))))))
+
+  (define (native-result-body/shared context binding variant outcomes)
+    (share-native-recursive-calls
+     context
+     (native-recursion-binding-id binding)
+     variant
+     (native-result-body outcomes)))
+
+  (define (native-uplc-node? term tag length)
+    (and (vector? term) (= (vector-length term) length)
+         (eq? (vector-ref term 0) tag)))
+
+  (define (native-application-spine term)
+    (let loop ((current term) (arguments '()))
+      (if (native-uplc-node? current 'app 3)
+          (loop (vector-ref current 1)
+                (cons (vector-ref current 2) arguments))
+          (cons current arguments))))
+
+  (define (native-forced-builtin-name term)
+    (cond
+     ((native-uplc-node? term 'force 2)
+      (native-forced-builtin-name (vector-ref term 1)))
+     ((native-uplc-node? term 'builtin 2)
+      (compiler-builtin-name (vector-ref term 1)))
+     (else #f)))
+
+  ;; Return (condition then-term else-term) for the lazy UPLC encoding used
+  ;; by Plutarch and by final UPLC:
+  ;;   force (ifThenElse condition (delay then) (delay else))
+  (define (native-lazy-if-parts term)
+    (and
+     (native-uplc-node? term 'force 2)
+     (let* ((spine (native-application-spine (vector-ref term 1)))
+            (head (car spine))
+            (arguments (cdr spine))
+            (name (native-forced-builtin-name head)))
+       (and name (string=? name "ifThenElse")
+            (= (length arguments) 3)
+            (native-uplc-node? (cadr arguments) 'delay 2)
+            (native-uplc-node? (caddr arguments) 'delay 2)
+            (list (car arguments)
+                  (vector-ref (cadr arguments) 1)
+                  (vector-ref (caddr arguments) 1))))))
+
+  (define (native-condition-result-body outcomes yes no)
+    (fold-right
+     (lambda (outcome rest)
+       (let ((selected
+              (case (outcome-tag outcome)
+                ((ok)
+                 (let ((projected (project-bool (outcome-value outcome))))
+                   (smt-smart-ite
+                    (projection-guard projected)
+                    (smt-smart-ite (projection-value projected) yes no)
+                    (smt-app "NativeError" '()))))
+                ((error) (smt-app "NativeError" '()))
+                ((timeout) (smt-app "NativeTimeout" '()))
+                (else
+                 (assertion-violation
+                  'compile-native-binding "invalid condition outcome")))))
+         (smt-smart-ite
+          (smt-simplify-bool (outcome-path outcome)) selected rest)))
+     (smt-app "NativeTimeout" '())
+     outcomes))
+
+  (define (symbolic-value-has-native-result-kind? value kind)
+    (and
+     (eq? (sym-value-tag value) 'constant)
+     (case kind
+       ((integer) (eq? (sym-constant-tag (vector-ref value 1)) 'integer))
+       ((bool) (eq? (sym-constant-tag (vector-ref value 1)) 'bool))
+       ((value) (eq? (sym-constant-tag (vector-ref value 1)) 'value))
+       (else #f))))
+
+  (define (native-result-kind-validated! binding outcomes)
+    (let ((kind (native-recursion-binding-result-kind binding)))
+      (when kind
+        (for-each
+         (lambda (outcome)
+           (when (and
+                  (eq? (outcome-tag outcome) 'ok)
+                  (not
+                   (symbolic-value-has-native-result-kind?
+                    (outcome-value outcome) kind)))
+             (assertion-violation
+              'compile-native-binding
+              "inferred recursive result kind did not validate" kind)))
+         outcomes))))
+
+  (define (compile-native-term-analysis
+           fuel-name fuel-kind environment term start-depth)
+    (let ((maximum-depth start-depth))
+      (let ((outcomes
+             (parameterize
+                 ((current-native-depth-observer
+                   (lambda (depth)
+                     (when (> depth maximum-depth)
+                       (set! maximum-depth depth)))))
+               (compact-symbolic-outcomes
+                (symbolic-evaluate
+                 (make-native-symbolic-fuel
+                  (smt-sym fuel-name) start-depth fuel-kind)
+                 environment term)))))
+        (cons outcomes maximum-depth))))
+
+  (define (native-static-application? term expected-name expected-arity)
+    (let* ((parts (native-application-spine term))
+           (head (car parts))
+           (arguments (cdr parts))
+           (name (native-forced-builtin-name head)))
+      (and name (string=? name expected-name)
+           (= (length arguments) expected-arity)
+           arguments)))
+
+  ;; Preserve component types through forced fstPair/sndPair.  The generic
+  ;; builtin contract admits both Pair and PairData and therefore returns two
+  ;; guarded outcomes even when the producer is statically `unConstrData`.
+  ;; Resolving this local pattern keeps recursive ScriptContext decoders from
+  ;; multiplying those impossible alternatives.
+  (define (compile-native-known-term-analysis
+           fuel-name fuel-kind environment term start-depth)
+    (define (unconstr-projection pair-arguments make-result)
+      (and pair-arguments
+           (let ((unconstr
+                  (native-static-application?
+                   (car pair-arguments) "unConstrData" 1)))
+             (and unconstr
+                  (let* ((source
+                          (compile-native-term-analysis
+                           fuel-name fuel-kind environment
+                           (car unconstr) (+ start-depth 4)))
+                         (success
+                          (find (lambda (outcome)
+                                  (eq? (outcome-tag outcome) 'ok))
+                                (car source))))
+                    (and success
+                         (let* ((projected
+                                 (project-data (outcome-value success)))
+                                (data (projection-value projected)))
+                           (list
+                            (outcome-ok
+                             (smt-all
+                              (list (outcome-path success)
+                                    (projection-guard projected)
+                                    (smt-is-ctor "DConstr" data)))
+                             (make-result data))))))))))
+    (or
+     (unconstr-projection
+      (native-static-application? term "sndPair" 1)
+      (lambda (data)
+        (sym-value-constant
+         (sym-constant-data-list
+          (smt-app "dataConstrFields" (list data))))))
+     (unconstr-projection
+      (native-static-application? term "fstPair" 1)
+      (lambda (data)
+        (sym-value-constant
+         (sym-constant-integer
+          (smt-app "dataConstrTag" (list data))))))))
+
+  (define (native-analysis expression maximum-depth)
+    (cons expression maximum-depth))
+
+  (define (native-error-analysis maximum-depth)
+    (native-analysis (smt-app "NativeError" '()) maximum-depth))
+
+  (define (native-timeout-analysis maximum-depth)
+    (native-analysis (smt-app "NativeTimeout" '()) maximum-depth))
+
+  ;; A case alternative is applied to constructor fields by the CEK machine.
+  ;; Final UPLC emits those alternatives as an exact lambda prefix.  Peel that
+  ;; prefix directly so nested cases remain structural SMT `ite`s rather than
+  ;; becoming a Cartesian product of guarded symbolic outcomes.
+  (define (compile-native-applied-alternative
+           context binding variant fuel-name fuel-kind
+           environment alternative fields start-depth)
+    (let loop ((term alternative)
+               (remaining fields)
+               (current-environment environment)
+               (depth start-depth))
+      (cond
+       ((null? remaining)
+        (compile-native-result-analysis
+         context binding variant fuel-name fuel-kind
+         current-environment term depth))
+       ((native-uplc-node? term 'lam 3)
+        ;; Conservatively charge one layer for evaluating the lambda and one
+        ;; for applying it.  Overcharging can only turn a boundary execution
+        ;; into NativeTimeout; it cannot admit a result beyond public CEK fuel.
+        (loop (vector-ref term 2)
+              (cdr remaining)
+              (cons (car remaining) current-environment)
+              (+ depth 2)))
+       (else #f))))
+
+  (define (native-apply-values fuel environment function arguments)
+    (let loop ((outcomes (successful-outcomes function))
+               (remaining arguments))
+      (if (null? remaining)
+          outcomes
+          (loop
+           (compact-symbolic-outcomes
+            (bind-outcomes
+             outcomes
+             (lambda (next-function)
+               (symbolic-apply fuel next-function (car remaining)))))
+           (cdr remaining)))))
+
+  (define (compile-native-general-alternative
+           context binding variant fuel-name fuel-kind
+           environment alternative fields start-depth)
+    (let ((maximum-depth start-depth))
+      (let* ((function-outcomes
+              (parameterize
+                  ((current-native-depth-observer
+                    (lambda (depth)
+                      (when (> depth maximum-depth)
+                        (set! maximum-depth depth)))))
+                (symbolic-evaluate
+                 (make-native-symbolic-fuel
+                  (smt-sym fuel-name) start-depth fuel-kind)
+                 environment alternative)))
+             (applied
+              (append-map
+               (lambda (outcome)
+                 (case (outcome-tag outcome)
+                   ((ok)
+                    (map-outcome-path
+                     (outcome-path outcome)
+                     (native-apply-values
+                      (make-native-symbolic-fuel
+                       (smt-sym fuel-name) start-depth fuel-kind)
+                      environment (outcome-value outcome) fields)))
+                   ((error) (list outcome))
+                   ((timeout) (list outcome))
+                   (else '())))
+               function-outcomes))
+             (result
+              (native-result-body/shared
+               context binding variant
+               (compact-symbolic-outcomes applied))))
+        (native-analysis result maximum-depth))))
+
+  (define (compile-native-indexed-alternatives
+           context binding variant fuel-name fuel-kind
+           environment alternatives fields tag start-depth)
+    (let loop ((remaining alternatives) (index 0)
+               (compiled '()) (maximum-depth start-depth))
+      (if (null? remaining)
+          (native-analysis
+           (fold-right
+            (lambda (entry rest)
+              (smt-smart-ite
+               (smt-eq tag (smt-int (car entry))) (cdr entry) rest))
+            (smt-app "NativeError" '())
+            compiled)
+           maximum-depth)
+          (let ((branch
+                 (compile-native-applied-alternative
+                  context binding variant fuel-name fuel-kind environment
+                  (car remaining) fields (+ start-depth 2))))
+            (and branch
+                 (loop (cdr remaining) (+ index 1)
+                       (cons (cons index (car branch)) compiled)
+                       (max maximum-depth (cdr branch))))))))
+
+  (define (compile-native-selected-alternative
+           context binding variant fuel-name fuel-kind
+           environment alternatives index fields start-depth)
+    (let ((alternative (list-ref/option alternatives index)))
+      (if alternative
+          (or (compile-native-applied-alternative
+               context binding variant fuel-name fuel-kind environment
+               alternative fields (+ start-depth 2))
+              (compile-native-general-alternative
+               context binding variant fuel-name fuel-kind environment
+               alternative fields (+ start-depth 2)))
+          (native-error-analysis start-depth))))
+
+  (define (compile-native-list-case
+           context binding variant fuel-name fuel-kind
+           environment alternatives expression list-kind start-depth)
+    (if (> (length alternatives) 2)
+        (native-error-analysis start-depth)
+        (let* ((cons-fields
+                (case list-kind
+                  ((data)
+                   (list (field-from-data-list expression)
+                         (tail-from-data-list expression)))
+                  ((pair-data)
+                   (list
+                    (sym-value-constant
+                     (sym-constant-pair-data
+                      (smt-app "dpKey" (list expression))
+                      (smt-app "dpValue" (list expression))))
+                    (sym-value-constant
+                     (sym-constant-pair-data-list
+                      (smt-app "dpTail" (list expression))))))
+                  (else
+                   (list (field-from-value-list expression)
+                         (tail-from-value-list expression)))))
+               (cons-analysis
+                (compile-native-selected-alternative
+                 context binding variant fuel-name fuel-kind environment
+                 alternatives 0 cons-fields start-depth))
+               (nil-analysis
+                (compile-native-selected-alternative
+                 context binding variant fuel-name fuel-kind environment
+                 alternatives 1 '() start-depth)))
+          (and cons-analysis nil-analysis
+               (native-analysis
+                (smt-smart-ite
+                 (smt-is-ctor
+                  (case list-kind
+                    ((data) "DNil")
+                    ((pair-data) "DPNil")
+                    (else "VNil"))
+                  expression)
+                 (car nil-analysis) (car cons-analysis))
+                (max (cdr cons-analysis) (cdr nil-analysis)))))))
+
+  (define (compile-native-case-for-value
+           context binding variant fuel-name fuel-kind
+           environment value alternatives start-depth)
+    (case (sym-value-tag value)
+      ((constructor)
+       (compile-native-indexed-alternatives
+        context binding variant fuel-name fuel-kind environment alternatives
+        (vector-ref value 1) (vector-ref value 2) start-depth))
+      ((pair)
+       (if (> (length alternatives) 1)
+           (native-error-analysis start-depth)
+           (compile-native-selected-alternative
+            context binding variant fuel-name fuel-kind environment
+            alternatives 0
+            (list (vector-ref value 1) (vector-ref value 2)) start-depth)))
+      ((constant)
+       (let ((constant (vector-ref value 1)))
+         (case (sym-constant-tag constant)
+           ((bool)
+            (if (> (length alternatives) 2)
+                (native-error-analysis start-depth)
+                (let ((no
+                       (compile-native-selected-alternative
+                        context binding variant fuel-name fuel-kind environment
+                        alternatives 0 '() start-depth))
+                      (yes
+                       (compile-native-selected-alternative
+                        context binding variant fuel-name fuel-kind environment
+                        alternatives 1 '() start-depth)))
+                  (and no yes
+                       (native-analysis
+                        (smt-smart-ite (vector-ref constant 1)
+                                       (car yes) (car no))
+                        (max (cdr yes) (cdr no)))))))
+           ((unit)
+            (if (= (length alternatives) 1)
+                (compile-native-selected-alternative
+                 context binding variant fuel-name fuel-kind environment
+                 alternatives 0 '() start-depth)
+                (native-error-analysis start-depth)))
+           ((integer)
+            (compile-native-indexed-alternatives
+             context binding variant fuel-name fuel-kind environment
+             alternatives '() (vector-ref constant 1) start-depth))
+           ((constant-list)
+            (compile-native-list-case
+             context binding variant fuel-name fuel-kind environment
+             alternatives (vector-ref constant 1) 'value start-depth))
+           ((data-list)
+            (compile-native-list-case
+             context binding variant fuel-name fuel-kind environment
+             alternatives (vector-ref constant 1) 'data start-depth))
+           ((pair-data-list)
+            (compile-native-list-case
+             context binding variant fuel-name fuel-kind environment
+             alternatives (vector-ref constant 1) 'pair-data start-depth))
+           ((pair-data)
+            (if (> (length alternatives) 1)
+                (native-error-analysis start-depth)
+                (compile-native-selected-alternative
+                 context binding variant fuel-name fuel-kind environment
+                 alternatives 0
+                 (list
+                  (sym-value-constant
+                   (sym-constant-data (vector-ref constant 1)))
+                  (sym-value-constant
+                   (sym-constant-data (vector-ref constant 2))))
+                 start-depth)))
+           (else #f))))
+      ;; A generic Val case still needs the complete dynamic dispatcher.  Keep
+      ;; it on the proven ordinary evaluator path; typed list/data lowering is
+      ;; what removes the production scanners' path explosion.
+      (else #f)))
+
+  (define (compile-native-case-analysis
+           context binding variant fuel-name fuel-kind
+           environment term start-depth)
+    (let* ((scrutinee-outcomes
+            (or (compile-native-known-term-analysis
+                 fuel-name fuel-kind environment
+                 (vector-ref term 1) (+ start-depth 1))
+                (car
+                 (compile-native-term-analysis
+                  fuel-name fuel-kind environment
+                  (vector-ref term 1) (+ start-depth 1)))))
+           (scrutinee (cons scrutinee-outcomes (+ start-depth 5)))
+           (alternatives (vector-ref term 2))
+           (compiled
+            (map
+             (lambda (outcome)
+               (case (outcome-tag outcome)
+                 ((ok)
+                  (let ((selected
+                         (compile-native-case-for-value
+                          context binding variant fuel-name fuel-kind
+                          environment (outcome-value outcome) alternatives
+                          (+ start-depth 2))))
+                    (and selected
+                         (vector (outcome-path outcome)
+                                 (car selected) (cdr selected)))))
+                 ((error)
+                  (vector (outcome-path outcome)
+                          (smt-app "NativeError" '()) start-depth))
+                 ((timeout)
+                  (vector (outcome-path outcome)
+                          (smt-app "NativeTimeout" '()) start-depth))
+                 (else #f)))
+             (car scrutinee))))
+      (and (for-all (lambda (entry) entry) compiled)
+           (native-analysis
+            (fold-right
+             (lambda (entry rest)
+               (smt-smart-ite
+                (smt-simplify-bool (vector-ref entry 0))
+                (vector-ref entry 1) rest))
+             (smt-app "NativeTimeout" '()) compiled)
+            (fold-left
+             max (cdr scrutinee)
+             (map (lambda (entry) (vector-ref entry 2)) compiled))))))
+
+  ;; Compile lazy control flow structurally so recursive calls remain in the
+  ;; branch that actually executes them.  Falling back at a leaf still uses
+  ;; the complete symbolic evaluator, so builtin/force/delay semantics stay
+  ;; on the same production lowering path.
+  (define (compile-native-result-analysis
+           context binding variant fuel-name fuel-kind
+           environment term start-depth)
+    (let ((parts (native-lazy-if-parts term)))
+      (cond
+       (parts
+          (let* ((branch-depth (+ start-depth 6))
+                 (condition
+                  (compile-native-term-analysis
+                   fuel-name fuel-kind environment
+                   (car parts) branch-depth))
+                 (yes
+                  (compile-native-result-analysis
+                   context binding variant fuel-name fuel-kind environment
+                   (cadr parts) branch-depth))
+                 (no
+                  (compile-native-result-analysis
+                   context binding variant fuel-name fuel-kind environment
+                   (caddr parts) branch-depth)))
+            (cons
+             (native-condition-result-body
+              (car condition) (car yes) (car no))
+             (max (cdr condition) (cdr yes) (cdr no)))))
+       ((native-uplc-node? term 'case 3)
+        (or (compile-native-case-analysis
+             context binding variant fuel-name fuel-kind
+             environment term start-depth)
+            (let ((analysis
+                   (compile-native-term-analysis
+                    fuel-name fuel-kind environment term start-depth)))
+              (native-result-kind-validated! binding (car analysis))
+              (native-analysis
+               (native-result-body/shared
+                context binding variant (car analysis))
+               (cdr analysis)))))
+       (else
+        (let ((analysis
+               (compile-native-term-analysis
+                fuel-name fuel-kind environment term start-depth)))
+          (native-result-kind-validated! binding (car analysis))
+          (native-analysis
+           (native-result-body/shared
+            context binding variant (car analysis))
+           (cdr analysis)))))))
+
+  ;; Return (declarations . bodies) for one UPLC recursive binding.  The UPLC
+  ;; body is symbolically compiled once into one guarded NativeRecResult.
+  (define (compile-native-binding-variant context binding variant)
+    (let* ((prefix (native-evaluation-context-prefix context))
+           (id (native-recursion-binding-id binding))
+           (user-arity (native-recursion-binding-arity binding))
+           (capture-count
+            (native-recursion-binding-capture-count binding))
+           (arity (+ capture-count user-arity))
+           (list-prefix-count (- arity 1))
+           (fuel-name (native-binder-name prefix id "fuel" 0))
+           (argument-names
+            (let loop ((index 0))
+              (if (= index arity) '()
+                  (cons (native-binder-name prefix id "argument" index)
+                        (loop (+ index 1))))))
+           (list-prefix-names
+            (let loop ((names argument-names)
+                       (count list-prefix-count) (result '()))
+              (if (= count 0) (reverse result)
+                  (loop (cdr names) (- count 1)
+                        (cons (car names) result)))))
+           (raw-list-prefix-values
+            (map (lambda (name) (sym-value-dynamic (smt-sym name)))
+                 list-prefix-names))
+           ;; A Value-producing multi-argument list fold uses the user
+           ;; argument immediately before the list as its accumulator. Keep
+           ;; the SMT parameter in Val (UPLC is untyped), but expose the
+           ;; compiler-private Value representation inside the body.
+           (value-accumulator-index
+            (and (memq variant '(vlist dlist dplist))
+                 (eq? (native-recursion-binding-result-kind binding) 'value)
+                 (> user-arity 1)
+                 (- list-prefix-count 1)))
+           (value-accumulator-projection
+            (and value-accumulator-index
+                 (project-value
+                  (list-ref raw-list-prefix-values
+                            value-accumulator-index))))
+           (list-prefix-values
+            (if (not value-accumulator-projection)
+                raw-list-prefix-values
+                (let loop ((remaining raw-list-prefix-values)
+                           (index 0) (result '()))
+                  (if (null? remaining) (reverse result)
+                      (loop
+                       (cdr remaining) (+ index 1)
+                       (cons
+                        (if (= index value-accumulator-index)
+                            (sym-value-constant
+                             (sym-constant-value
+                              (projection-value
+                               value-accumulator-projection)))
+                            (car remaining))
+                        result))))))
+           (list-prefix-guard
+            (if value-accumulator-projection
+                (projection-guard value-accumulator-projection)
+                smt-true))
+           (argument-sorts
+            (case variant
+              ((vlist)
+               (append (make-list list-prefix-count 'val) '(val-list)))
+              ((dlist)
+               (append (make-list list-prefix-count 'val) '(data-list)))
+              ((dplist)
+               (append
+                (make-list list-prefix-count 'val) '(data-pair-list)))
+              (else (map (lambda (_) 'val) argument-names))))
+           (list-variant? (memq variant '(vlist dlist dplist)))
+           (fuel-sort (if list-variant? 'native-fuel 'int))
+           (fuel-kind (if list-variant? 'native-list 'integer))
+           (arguments
+            (cons (cons fuel-name fuel-sort)
+                  (map cons argument-names argument-sorts)))
+           (argument-values
+            (case variant
+              ((vlist)
+               (append
+                list-prefix-values
+                (list
+                 (sym-value-constant
+                  (sym-constant-list
+                   (smt-sym (list-ref argument-names list-prefix-count))
+                   length-unknown)))))
+              ((dlist)
+               (append
+                list-prefix-values
+                (list
+                 (sym-value-constant
+                  (sym-constant-data-list
+                   (smt-sym
+                    (list-ref argument-names list-prefix-count)))))))
+              ((dplist)
+               (append
+                list-prefix-values
+                (list
+                 (sym-value-constant
+                  (sym-constant-pair-data-list
+                   (smt-sym
+                    (list-ref argument-names list-prefix-count)))))))
+              (else
+               (map (lambda (name) (sym-value-dynamic (smt-sym name)))
+                    argument-names))))
+           (capture-values
+            (let loop ((remaining argument-values) (count capture-count)
+                       (result '()))
+              (if (= count 0) (reverse result)
+                  (loop (cdr remaining) (- count 1)
+                        (cons (car remaining) result)))))
+           (self
+            (case (native-recursion-binding-self-style binding)
+              ((bound)
+               (sym-value-recursive
+                id capture-values arity
+                (native-recursion-binding-depth-cost binding)))
+              ((redex)
+               (sym-value-fix-seed
+                id capture-values arity
+                (native-recursion-binding-depth-cost binding)))
+              (else
+               (assertion-violation
+                'compile-native-binding "unknown recursive self style"))))
+           (environment (append (reverse argument-values) (list self)))
+           (list-branches
+            (and (memq variant '(vlist dlist dplist))
+                 (native-recursion-binding-list-branches binding)))
+           (split-list-branches (and (pair? list-branches) list-branches))
+           (then-analysis
+            (and split-list-branches
+                 (compile-native-result-analysis
+                  context binding variant fuel-name fuel-kind environment
+                  (car split-list-branches) 6)))
+           (else-analysis
+            (and split-list-branches
+                 (compile-native-result-analysis
+                  context binding variant fuel-name fuel-kind environment
+                  (cdr split-list-branches) 6)))
+           (body-analysis
+            (and (not split-list-branches)
+                 (compile-native-result-analysis
+                  context binding variant fuel-name fuel-kind environment
+                  (native-recursion-binding-body binding) 0)))
+           (maximum-depth
+            (if split-list-branches
+                ;; Six CEK layers are consumed by force/ifThenElse/nullList
+                ;; before the selected delayed branch starts.
+                (max 7 (cdr then-analysis) (cdr else-analysis))
+                (max 1 (cdr body-analysis))))
+           (entry-live
+            (if list-variant?
+                (smt-not
+                 (smt-is-ctor "NativeFuelZ" (smt-sym fuel-name)))
+                (smt-gt
+                 (smt-sym fuel-name) (smt-int (- maximum-depth 1)))))
+           (body
+            (smt-ite
+             entry-live
+             (smt-ite
+              list-prefix-guard
+              (if split-list-branches
+                  (smt-ite
+                    (smt-is-ctor
+                     (case variant
+                       ((vlist) "VNil")
+                       ((dlist) "DNil")
+                       (else "DPNil"))
+                     (smt-sym
+                      (list-ref argument-names list-prefix-count)))
+                   (car then-analysis)
+                   (car else-analysis))
+                  (car body-analysis))
+              (smt-app "NativeError" '()))
+             (smt-app "NativeTimeout" '())))
+           (declaration
+            (smt-recursive-declaration
+             (native-function-name context id (symbol->string variant))
+             arguments 'native-result)))
+      (when list-variant?
+        (record-native-list-base-cost! context id maximum-depth))
+      (cons (list declaration) (list body))))
+
+  (define (compile-native-binding context binding)
+    (if (native-recursion-binding-list-specialized? binding)
+        (let ((shape (native-recursion-binding-list-branches binding)))
+          (if (eq? shape 'direct-pair-data-list-case)
+              ;; This specialization is conditional on all observed calls
+              ;; receiving the PairDataList produced by unMapData. Other call
+              ;; shapes abort native lowering and retain bounded semantics.
+              (compile-native-binding-variant context binding 'dplist)
+              (let ((value-list
+                     (compile-native-binding-variant
+                      context binding 'vlist))
+                    (data-list
+                     (compile-native-binding-variant
+                      context binding 'dlist)))
+                (if (memq shape '(direct-list-case pair-second-list-case))
+                    ;; Dynamic/non-list calls trigger the enclosing atomic
+                    ;; fallback, so direct specializations need no dispatcher.
+                    (cons (append (car value-list) (car data-list))
+                          (append (cdr value-list) (cdr data-list)))
+                    (let* ((prefix
+                            (native-evaluation-context-prefix context))
+                           (id (native-recursion-binding-id binding))
+                           (total-arity
+                            (+ (native-recursion-binding-capture-count binding)
+                               (native-recursion-binding-arity binding)))
+                           (prefix-count (- total-arity 1))
+                           (fuel-name
+                            (native-binder-name prefix id "fuel" 0))
+                           (argument-name
+                            (native-binder-name
+                             prefix id "argument" prefix-count))
+                           (prefix-names
+                            (let loop ((index 0))
+                              (if (= index prefix-count) '()
+                                  (cons
+                                   (native-binder-name
+                                    prefix id "argument" index)
+                                   (loop (+ index 1))))))
+                           (fuel (smt-sym fuel-name))
+                           (argument (smt-sym argument-name))
+                           (call-arguments
+                            (append (list fuel)
+                                    (map smt-sym prefix-names)))
+                           (declaration
+                            (smt-recursive-declaration
+                             (native-function-name context id "dispatch")
+                             (append
+                              (list (cons fuel-name 'native-fuel))
+                              (map (lambda (name) (cons name 'val))
+                                   prefix-names)
+                              (list (cons argument-name 'val)))
+                             'native-result))
+                           (body
+                            (smt-ite
+                             (smt-is-ctor "NativeFuelZ" fuel)
+                             (smt-app "NativeTimeout" '())
+                             (smt-ite
+                              (smt-is-ctor "VList" argument)
+                              (smt-app
+                               (native-function-name context id "vlist")
+                               (append
+                                call-arguments
+                                (list
+                                 (smt-app "unVList" (list argument)))))
+                              (smt-ite
+                               (smt-is-ctor "VDataList" argument)
+                               (smt-app
+                                (native-function-name context id "dlist")
+                                (append
+                                 call-arguments
+                                 (list
+                                  (smt-app
+                                   "unVDataList" (list argument)))))
+                               (smt-app "NativeError" '()))))))
+                      (cons
+                       (append (car value-list) (car data-list)
+                               (list declaration))
+                       (append (cdr value-list) (cdr data-list)
+                               (list body))))))))
+        (compile-native-binding-variant context binding 'run)))
+
+  (define (compile-native-definitions context)
+    (let loop ((bindings (native-evaluation-context-bindings context))
+               (declarations '()) (bodies '()))
+      (if (null? bindings)
+          (smt-define-funs-rec declarations bodies)
+          (let* ((binding (car bindings))
+                 (compiled (compile-native-binding context binding)))
+            (loop (cdr bindings)
+                  (append declarations (car compiled))
+                  (append bodies (cdr compiled)))))))
+
+  (define (bounded-automatic-evaluation fuel environment term)
+    (make-automatic-evaluation
+     (symbolic-evaluate fuel environment term) '() #f))
+
+  ;; Definition lowering is atomic: if any selected native binding cannot be
+  ;; compiled, retry the original UPLC term through the bounded evaluator.
+  ;; Discovery itself is per-fixpoint; conservative non-candidates stay in the
+  ;; transformed term and use the ordinary bounded path alongside native ones.
+  (define (symbolic-evaluate/automatic-recursion prefix fuel environment term)
+    (let ((prefix-string (native-prefix-string prefix))
+          (plan
+           (guard (condition (else #f))
+             (native-recursion-discover term))))
+      (if (not plan)
+          (bounded-automatic-evaluation fuel environment term)
+          (guard (condition
+                  (else
+                   (bounded-automatic-evaluation fuel environment term)))
+            (let ((context
+                   (make-native-evaluation-context
+                    prefix-string
+                    (native-recursion-plan-bindings plan)
+                    (make-eqv-hashtable)
+                    (make-eqv-hashtable))))
+              (parameterize ((current-native-evaluation-context context))
+                ;; Definition compilation records the structural fuel costs
+                ;; consumed when the public integer fuel is converted below.
+                ;; `let*` is required because Scheme initializer order for
+                ;; plain `let` is unspecified.
+                (let* ((definition (compile-native-definitions context))
+                       (outcomes
+                        (compact-symbolic-outcomes
+                         (symbolic-evaluate
+                          fuel environment
+                          (native-recursion-plan-term plan)))))
+                  ;; Native recursive values must not escape into the query
+                  ;; result; they are not part of the public first-order Val
+                  ;; model.  A returned closure is handled by bounded fallback.
+                  (for-each
+                   (lambda (outcome)
+                     (when (and (eq? (outcome-tag outcome) 'ok)
+                                (memq (sym-value-tag (outcome-value outcome))
+                                      '(recursive fix-seed)))
+                       (assertion-violation
+                        'symbolic-evaluate/automatic-recursion
+                        "native recursive value escaped its UPLC call site")))
+                   outcomes)
+                  (make-automatic-evaluation
+                   outcomes (list definition) #t))))))))
 )

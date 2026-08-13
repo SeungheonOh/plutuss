@@ -16,7 +16,7 @@
   (length (compiler-prelude-forms-for-assertions expressions)))
 
 (check-equal 'full-prelude-count
-             (length compiler-full-prelude-forms) 85)
+             (length compiler-full-prelude-forms) 105)
 (check-equal 'core-prelude-count
              (length compiler-core-prelude-forms) 9)
 (check-equal 'empty-prelude (prelude-count '()) 0)
@@ -75,7 +75,7 @@
                      "VInt" (smt-app "VInt" (list (smt-int 1)))))) 9)
 (check-equal 'unknown-helper-conservative-full-prelude
              (prelude-count
-              (list (smt-app "future_unregistered_helper" '()))) 85)
+              (list (smt-app "future_unregistered_helper" '()))) 105)
 
 (define (status-script declarations formula)
   (make-smt-command-script

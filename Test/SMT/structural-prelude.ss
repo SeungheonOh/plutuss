@@ -47,9 +47,11 @@
     (list . 5)
     (utf8 . 10)
     (advanced-bytes . 38)
-    (exp-mod . 8)))
+    (exp-mod . 8)
+    (value . 19)
+    (native-recursion . 1)))
 
-(check-equal "full prelude length" 85 (length compiler-full-prelude-forms))
+(check-equal "full prelude length" 105 (length compiler-full-prelude-forms))
 (check-equal "core prelude length" 9 (length compiler-core-prelude-forms))
 (check-equal
  "named section lengths"
@@ -121,6 +123,12 @@
               (list (smt-app "bytes_le"
                              (list (smt-bytes #vu8())
                                    (smt-bytes #vu8()))))))
+(check-equal "Value lookup helper" 31
+             (forms-length
+              (list (smt-app "value_outer_lookup"
+                             (list (smt-sym "$u$120")
+                                   (smt-bytes #vu8())
+                                   (smt-bytes #vu8()))))))
 (check-equal "list helper" 14
              (forms-length
               (list (smt-app "vlist_length"
@@ -144,10 +152,10 @@
              (forms-length
               (list (smt-is-ctor "VInt"
                                  (smt-app "VInt" (list (smt-int 1)))))))
-(check-equal "unknown helper fails closed to full prelude" 85
+(check-equal "unknown helper fails closed to full prelude" 105
              (forms-length
               (list (smt-app "future_unregistered_helper" '()))))
-(check-equal "visit-budget exhaustion fails closed to full prelude" 85
+(check-equal "visit-budget exhaustion fails closed to full prelude" 105
              (forms-length (make-list 100001 smt-true)))
 
 ;;; ---- Z3 acceptance -----------------------------------------------------

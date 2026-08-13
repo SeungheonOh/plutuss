@@ -10,12 +10,14 @@
    ;; symbolic constants and values
    sym-constant-integer sym-constant-bytes sym-constant-string
    sym-constant-bool sym-constant-unit sym-constant-data
+   sym-constant-value
    sym-constant-list sym-constant-data-list sym-constant-pair-data-list
    sym-constant-pair-data sym-constant-array
    sym-constant-g1 sym-constant-g2 sym-constant-ml
    sym-constant-tag
    sym-value-constant sym-value-dynamic sym-value-pair sym-value-constructor
-   sym-value-lambda sym-value-delay sym-value-builtin sym-value-tag
+   sym-value-lambda sym-value-delay sym-value-builtin
+   sym-value-recursive sym-value-fix-seed sym-value-tag
    ;; outcomes
    outcome-ok outcome-error outcome-timeout outcome-tag outcome-path
    outcome-value successful-outcomes error-outcomes timeout-outcomes
@@ -32,6 +34,7 @@
    projection projection-guard projection-value projection-pure projection-fail
    projection-map projection-map2 projection-map3
    project-integer project-bytes project-string project-bool project-data
+   project-value
    project-data-list project-pair-data-list project-constant-list
    project-array project-pair-data project-pair project-constant-value
    unit-value-guard checked-projection checked-bool checked-constant
@@ -110,6 +113,12 @@
   (define (sym-constant-bool expression) (immutable-vector 'bool expression))
   (define sym-constant-unit (immutable-vector 'unit))
   (define (sym-constant-data expression) (immutable-vector 'data expression))
+  ;; CIP-153 Value is represented by its canonical Data map.  The fixed Val
+  ;; datatype predates CIP-153, so its compiler-private encoding uses the
+  ;; impossible UPLC constructor tag -2 with one VData field. Ordinary UPLC
+  ;; constructors require nonnegative tags, keeping Value distinct from Data
+  ;; without changing the reviewed public datatype declaration.
+  (define (sym-constant-value expression) (immutable-vector 'value expression))
   (define (sym-constant-list expression hint)
     (immutable-vector 'constant-list expression hint))
   (define (sym-constant-data-list expression) (immutable-vector 'data-list expression))
@@ -132,6 +141,10 @@
   (define (sym-value-delay body environment) (immutable-vector 'delay body environment))
   (define (sym-value-builtin builtin arguments expected)
     (immutable-vector 'builtin builtin arguments expected))
+  (define (sym-value-recursive id arguments arity depth-cost)
+    (immutable-vector 'recursive id arguments arity depth-cost))
+  (define (sym-value-fix-seed id arguments arity depth-cost)
+    (immutable-vector 'fix-seed id arguments arity depth-cost))
   (define (sym-value-tag value) (vector-ref value 0))
 
   ;;; ---- Guarded outcomes -------------------------------------------------
@@ -380,6 +393,15 @@
       ((bool) (smt-app "VBool" (list (vector-ref constant 1))))
       ((unit) (smt-app "VUnit" '()))
       ((data) (smt-app "VData" (list (vector-ref constant 1))))
+      ((value)
+       (smt-app
+        "VConstr"
+        (list
+         (smt-int -2)
+         (smt-app
+          "VCons"
+          (list (smt-app "VData" (list (vector-ref constant 1)))
+                (smt-app "VNil" '()))))))
       ((constant-list) (smt-app "VList" (list (vector-ref constant 1))))
       ((data-list) (smt-app "VDataList" (list (vector-ref constant 1))))
       ((pair-data-list)
@@ -543,6 +565,28 @@
     (project-constant-tag value 'data (lambda (c) (vector-ref c 1))
                           (smt-app "DI" (list (smt-int 0)))
                           "VData" "unVData"))
+
+  (define (project-value value)
+    (cond
+     ((and (eq? (sym-value-tag value) 'constant)
+           (eq? (sym-constant-tag (vector-ref value 1)) 'value))
+      (projection-pure (vector-ref (vector-ref value 1) 1)))
+     ((eq? (sym-value-tag value) 'dynamic)
+      (let* ((expression (vector-ref value 1))
+             (fields (smt-app "vConstrFields" (list expression)))
+             (head (smt-app "vhead" (list fields))))
+        (projection
+         (smt-all
+          (list
+           (smt-is-ctor "VConstr" expression)
+           (smt-eq (smt-app "vConstrTag" (list expression)) (smt-int -2))
+           (smt-is-ctor "VCons" fields)
+           (smt-is-ctor "VData" head)
+           (smt-is-ctor "VNil" (smt-app "vtail" (list fields)))))
+         (smt-app "unVData" (list head)))))
+     (else
+      (projection-fail
+       (smt-app "DMap" (list (smt-app "DPNil" '())))))))
 
   (define (project-data-list value)
     (cond

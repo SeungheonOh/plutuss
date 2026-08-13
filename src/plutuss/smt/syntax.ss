@@ -8,7 +8,7 @@
    ;; expressions
    smt-sym smt-int smt-bytes smt-data-lit smt-data-list-lit
    smt-data-pair-list-lit smt-const-list-lit smt-bool smt-string
-   smt-app smt-ite smt-expr-tag smt-expr?
+   smt-app smt-ite smt-let smt-expr-tag smt-expr?
    ;; exact CEK constants carried by ValList literals
    exact-const-integer exact-const-bytes exact-const-string
    exact-const-unit exact-const-bool exact-const-list
@@ -29,7 +29,11 @@
    smt-sort-render smt-sanitize
    ;; commands and scripts
    smt-form smt-raw smt-comment smt-set-logic smt-declare-const smt-declare-fun
-   smt-define-fun smt-assert smt-check-sat smt-check-sat-using
+   smt-define-fun smt-recursive-declaration smt-recursive-declaration?
+   smt-recursive-declaration-name smt-recursive-declaration-arguments
+   smt-recursive-declaration-sort smt-define-funs-rec
+   smt-command-recursive-declarations smt-command-recursive-bodies
+   smt-assert smt-check-sat smt-check-sat-using
    smt-get-model smt-get-value smt-command-tag smt-command-assertion
    make-smt-command-script smt-command-script? smt-script-commands
    smt-script-assertions
@@ -52,8 +56,154 @@
   (define (smt-const-list-lit value)      (immutable-vector 'const-list-lit value))
   (define (smt-bool value)                (immutable-vector 'bool value))
   (define (smt-string value)              (immutable-vector 'string value))
-  (define (smt-app name arguments)        (immutable-vector 'app name arguments))
+  (define (literal-expression? expression tag)
+    (and (vector? expression) (= (vector-length expression) 2)
+         (eq? (vector-ref expression 0) tag)))
+
+  (define (literal-data-kind expression kind)
+    (and (literal-expression? expression 'data-lit)
+         (let ((datum (vector-ref expression 1)))
+           (and (pair? datum) (eq? (car datum) kind) datum))))
+
+  (define (constructor-application? expression name arity)
+    (and (vector? expression) (= (vector-length expression) 3)
+         (eq? (vector-ref expression 0) 'app)
+         (string=? (vector-ref expression 1) name)
+         (= (length (vector-ref expression 2)) arity)))
+
+  ;; Keep constructor projections over literal Data literal. Final UPLC uses
+  ;; long head/tail/unConstr chains; leaving each projection opaque turns
+  ;; concrete validator control flow into a symbolic path cross-product.
+  (define (smt-app name arguments)
+    (let ((first (and (pair? arguments) (car arguments))))
+      (cond
+       ((and (string=? name "dhead") (= (length arguments) 1)
+             (constructor-application? first "DCons" 2))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dtail") (= (length arguments) 1)
+             (constructor-application? first "DCons" 2))
+        (cadr (vector-ref first 2)))
+       ((and (string=? name "dpKey") (= (length arguments) 1)
+             (constructor-application? first "DPCons" 3))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dpValue") (= (length arguments) 1)
+             (constructor-application? first "DPCons" 3))
+        (cadr (vector-ref first 2)))
+       ((and (string=? name "dpTail") (= (length arguments) 1)
+             (constructor-application? first "DPCons" 3))
+        (caddr (vector-ref first 2)))
+       ((and (string=? name "dataConstrTag") (= (length arguments) 1)
+             (constructor-application? first "DConstr" 2))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dataConstrFields") (= (length arguments) 1)
+             (constructor-application? first "DConstr" 2))
+        (cadr (vector-ref first 2)))
+       ((and (string=? name "dataMapEntries") (= (length arguments) 1)
+             (constructor-application? first "DMap" 1))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dataListItems") (= (length arguments) 1)
+             (constructor-application? first "DList" 1))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dataInt") (= (length arguments) 1)
+             (constructor-application? first "DI" 1))
+        (car (vector-ref first 2)))
+       ((and (string=? name "dataBytes") (= (length arguments) 1)
+             (constructor-application? first "DB" 1))
+        (car (vector-ref first 2)))
+       ((and (string=? name "vhead") (= (length arguments) 1)
+             (constructor-application? first "VCons" 2))
+        (car (vector-ref first 2)))
+       ((and (string=? name "vtail") (= (length arguments) 1)
+             (constructor-application? first "VCons" 2))
+        (cadr (vector-ref first 2)))
+       ((and (= (length arguments) 1)
+             (let ((entry
+                    (assoc name
+                           '(("unVInt" "VInt")
+                             ("unVBytes" "VBytes")
+                             ("unVString" "VString")
+                             ("unVBool" "VBool")
+                             ("unVList" "VList")
+                             ("unVDataList" "VDataList")
+                             ("unVPairDataList" "VPairDataList")
+                             ("unVData" "VData")
+                             ("unVArray" "VArray")
+                             ("unVG1" "VG1")
+                             ("unVG2" "VG2")
+                             ("unVMlResult" "VMlResult")
+                             ("nativeValue" "NativeOk")
+                             ("nativeFuelPred" "NativeFuelS")))))
+               (and entry
+                    (constructor-application? first (cadr entry) 1))))
+        (car (vector-ref first 2)))
+       ((and (= (length arguments) 1)
+             (let ((entry
+                    (assoc name
+                           '(("vfst" "VPair" 2 0)
+                             ("vsnd" "VPair" 2 1)
+                             ("pdfst" "VPairData" 2 0)
+                             ("pdsnd" "VPairData" 2 1)
+                             ("vConstrTag" "VConstr" 2 0)
+                             ("vConstrFields" "VConstr" 2 1)))))
+               (and entry
+                    (constructor-application?
+                     first (cadr entry) (caddr entry)))))
+        (let ((entry
+               (assoc name
+                      '(("vfst" "VPair" 2 0)
+                        ("vsnd" "VPair" 2 1)
+                        ("pdfst" "VPairData" 2 0)
+                        ("pdsnd" "VPairData" 2 1)
+                        ("vConstrTag" "VConstr" 2 0)
+                        ("vConstrFields" "VConstr" 2 1)))))
+          (list-ref (vector-ref first 2) (cadddr entry))))
+       ((and (string=? name "dhead") (= (length arguments) 1)
+             (literal-expression? first 'data-list-lit)
+             (pair? (vector-ref first 1)))
+        (immutable-vector 'data-lit (car (vector-ref first 1))))
+       ((and (string=? name "dtail") (= (length arguments) 1)
+             (literal-expression? first 'data-list-lit)
+             (pair? (vector-ref first 1)))
+        (immutable-vector 'data-list-lit (cdr (vector-ref first 1))))
+       ((and (string=? name "dpKey") (= (length arguments) 1)
+             (literal-expression? first 'data-pair-list-lit)
+             (pair? (vector-ref first 1)))
+        (immutable-vector 'data-lit (caar (vector-ref first 1))))
+       ((and (string=? name "dpValue") (= (length arguments) 1)
+             (literal-expression? first 'data-pair-list-lit)
+             (pair? (vector-ref first 1)))
+        (immutable-vector 'data-lit (cdar (vector-ref first 1))))
+       ((and (string=? name "dpTail") (= (length arguments) 1)
+             (literal-expression? first 'data-pair-list-lit)
+             (pair? (vector-ref first 1)))
+        (immutable-vector 'data-pair-list-lit (cdr (vector-ref first 1))))
+       ((and (string=? name "dataConstrTag") (= (length arguments) 1)
+             (literal-data-kind first 'Constr))
+        (immutable-vector 'int (cadr (literal-data-kind first 'Constr))))
+       ((and (string=? name "dataConstrFields") (= (length arguments) 1)
+             (literal-data-kind first 'Constr))
+        (immutable-vector
+         'data-list-lit (caddr (literal-data-kind first 'Constr))))
+       ((and (string=? name "dataMapEntries") (= (length arguments) 1)
+             (literal-data-kind first 'Map))
+        (immutable-vector
+         'data-pair-list-lit (cadr (literal-data-kind first 'Map))))
+       ((and (string=? name "dataListItems") (= (length arguments) 1)
+             (literal-data-kind first 'List))
+        (immutable-vector
+         'data-list-lit (cadr (literal-data-kind first 'List))))
+       ((and (string=? name "dataInt") (= (length arguments) 1)
+             (literal-data-kind first 'I))
+        (immutable-vector 'int (cadr (literal-data-kind first 'I))))
+       ((and (string=? name "dataBytes") (= (length arguments) 1)
+             (literal-data-kind first 'B))
+        (immutable-vector 'bytes (cadr (literal-data-kind first 'B))))
+       (else (immutable-vector 'app name arguments)))))
   (define (smt-ite condition yes no)      (immutable-vector 'ite condition yes no))
+  ;; A single structural SMT let is sufficient for compiler-owned local CSE.
+  ;; Keeping it in the IR (rather than rendering an opaque fragment) lets the
+  ;; checked output boundary validate its binder, value, body, and sort.
+  (define (smt-let name value body)        (immutable-vector 'let name value body))
 
   ;; A ValList contains complete CEK Const values, not values interpreted
   ;; through a homogeneous source annotation.  Keeping the constructor tag at
@@ -98,7 +248,7 @@
 
   (define expression-tags
     '(sym int bytes data-lit data-list-lit data-pair-list-lit
-      const-list-lit bool string app ite))
+      const-list-lit bool string app ite let))
 
   (define (smt-expr? expression)
     (and (vector? expression)
@@ -170,8 +320,59 @@
           ((null? (cdr expressions)) (car expressions))
           (else (smt-any (or-pair-round expressions)))))
 
+  (define (literal-constructor expression)
+    (case (smt-expr-tag expression)
+      ((data-lit)
+       (let ((datum (vector-ref expression 1)))
+         (and (pair? datum)
+              (case (car datum)
+                ((Constr) "DConstr") ((Map) "DMap") ((List) "DList")
+                ((I) "DI") ((B) "DB") (else #f)))))
+      ((data-list-lit)
+       (if (null? (vector-ref expression 1)) "DNil" "DCons"))
+      ((data-pair-list-lit)
+       (if (null? (vector-ref expression 1)) "DPNil" "DPCons"))
+      ((const-list-lit)
+       (if (null? (vector-ref expression 1)) "VNil" "VCons"))
+      ((app)
+       (let ((name (vector-ref expression 1)))
+         (and
+          (member
+           name
+           '("DConstr" "DMap" "DList" "DI" "DB" "DNil" "DCons"
+             "DPNil" "DPCons" "VInt" "VBytes" "VString" "VBool"
+             "VUnit" "VList" "VDataList" "VPairDataList" "VPair"
+             "VPairData" "VData" "VArray" "VG1" "VG2" "VMlResult"
+             "VConstr" "VNil" "VCons" "NativeOk" "NativeError"
+             "NativeTimeout" "NativeFuelZ" "NativeFuelS"))
+          name)))
+      (else #f)))
+
+  (define (constructor-family constructor)
+    (cond
+     ((member constructor '("DConstr" "DMap" "DList" "DI" "DB"))
+      'data)
+     ((member constructor '("DNil" "DCons")) 'data-list)
+     ((member constructor '("DPNil" "DPCons")) 'data-pair-list)
+     ((member constructor '("VNil" "VCons")) 'val-list)
+     ((member constructor
+              '("VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
+                "VDataList" "VPairDataList" "VPair" "VPairData"
+                "VData" "VArray" "VG1" "VG2" "VMlResult" "VConstr"))
+      'val)
+     ((member constructor '("NativeOk" "NativeError" "NativeTimeout"))
+      'native-result)
+     ((member constructor '("NativeFuelZ" "NativeFuelS")) 'native-fuel)
+     (else #f)))
+
   (define (smt-is-ctor constructor expression)
-    (smt-app (string-append "(_ is " constructor ")") (list expression)))
+    (let ((known (literal-constructor expression)))
+      (if (and known
+               (eq? (constructor-family known)
+                    (constructor-family constructor)))
+          (smt-bool (string=? known constructor))
+          (smt-app (string-append "(_ is " constructor ")")
+                   (list expression)))))
 
   (define (smt-seq-empty sort)
     (smt-sym (string-append "(as seq.empty " sort ")")))
@@ -184,33 +385,57 @@
 
   ;;; ---- Exact syntactic checks and typed arithmetic ---------------------
 
-  (define (same-list? fuel left right)
-    (cond ((null? left) (null? right))
-          ((null? right) #f)
-          (else
-           (and (smt-same? fuel (car left) (car right))
-                (same-list? fuel (cdr left) (cdr right))))))
-
-  ;; Fuel bounds only the optimization.  Exhaustion conservatively says no.
+  ;; Fuel is a total work budget for this optimization, not merely a depth
+  ;; bound.  A depth-only bound can still visit exponentially many nodes when
+  ;; compiler-created DAGs are compared after Value-map operations.
   (define (smt-same? fuel left right)
-    (if (or (= fuel 0) (not (smt-expr? left)) (not (smt-expr? right)))
-        #f
-        (let ((lt (vector-ref left 0)) (rt (vector-ref right 0)))
-          (and
-           (eq? lt rt)
-           (case lt
-             ((sym int bytes data-lit data-list-lit data-pair-list-lit
-               const-list-lit bool string)
-              (equal? (vector-ref left 1) (vector-ref right 1)))
-             ((app)
-              (and (string=? (vector-ref left 1) (vector-ref right 1))
-                   (same-list? (- fuel 1)
-                               (vector-ref left 2) (vector-ref right 2))))
-             ((ite)
-              (and (smt-same? (- fuel 1) (vector-ref left 1) (vector-ref right 1))
-                   (smt-same? (- fuel 1) (vector-ref left 2) (vector-ref right 2))
-                   (smt-same? (- fuel 1) (vector-ref left 3) (vector-ref right 3))))
-             (else #f))))))
+    (let ((remaining fuel)
+          (seen (make-eq-hashtable)))
+      (define (seen-pair? left right)
+        (let ((rights (hashtable-ref seen left #f)))
+          (and rights (hashtable-ref rights right #f))))
+      (define (record-pair! left right)
+        (let ((rights (or (hashtable-ref seen left #f)
+                          (let ((table (make-eq-hashtable)))
+                            (hashtable-set! seen left table)
+                            table))))
+          (hashtable-set! rights right #t)))
+      (define (same-list? left right)
+        (cond ((null? left) (null? right))
+              ((null? right) #f)
+              (else
+               (and (same? (car left) (car right))
+                    (same-list? (cdr left) (cdr right))))))
+      (define (same? left right)
+        (cond
+         ((eq? left right) #t)
+         ((or (= remaining 0)
+              (not (smt-expr? left)) (not (smt-expr? right))) #f)
+         ((seen-pair? left right) #t)
+         (else
+          (set! remaining (- remaining 1))
+          (record-pair! left right)
+          (let ((lt (vector-ref left 0)) (rt (vector-ref right 0)))
+            (and
+             (eq? lt rt)
+             (case lt
+               ((sym int bytes data-lit data-list-lit data-pair-list-lit
+                 const-list-lit bool string)
+                (equal? (vector-ref left 1) (vector-ref right 1)))
+               ((app)
+                (and (string=? (vector-ref left 1) (vector-ref right 1))
+                     (same-list? (vector-ref left 2)
+                                 (vector-ref right 2))))
+               ((ite)
+                (and (same? (vector-ref left 1) (vector-ref right 1))
+                     (same? (vector-ref left 2) (vector-ref right 2))
+                     (same? (vector-ref left 3) (vector-ref right 3))))
+               ((let)
+                (and (string=? (vector-ref left 1) (vector-ref right 1))
+                     (same? (vector-ref left 2) (vector-ref right 2))
+                     (same? (vector-ref left 3) (vector-ref right 3))))
+               (else #f)))))))
+      (same? left right)))
 
   (define (smt-same-atom? left right)
     (and (smt-expr? left) (smt-expr? right)
@@ -257,21 +482,71 @@
           ((exact-app? expression "not" 1) (car (vector-ref expression 2)))
           (else (smt-app "not" (list expression)))))
 
+  (define (smart-same? left right)
+    (or (eq? left right) (smt-same? 256 left right)))
+
+  (define (smart-complements? left right)
+    (or (and (exact-app? left "not" 1)
+             (smart-same? (car (vector-ref left 2)) right))
+        (and (exact-app? right "not" 1)
+             (smart-same? left (car (vector-ref right 2))))))
+
+  (define (binary-arguments expression head)
+    (and (exact-app? expression head 2)
+         (vector-ref expression 2)))
+
   (define (smt-smart-and left right)
-    (cond ((smt-true? left) right)
+    (cond ((or (smt-false? left) (smt-false? right)) smt-false)
+          ((smt-true? left) right)
           ((smt-true? right) left)
+          ((smart-same? left right) left)
+          ((smart-complements? left right) smt-false)
+          ((let ((parts (binary-arguments right "or")))
+             (and parts
+                  (cond
+                   ((smart-same? left (car parts)) left)
+                   ((smart-same? left (cadr parts)) left)
+                   ((smart-complements? left (car parts))
+                    (smt-smart-and left (cadr parts)))
+                   ((smart-complements? left (cadr parts))
+                    (smt-smart-and left (car parts)))
+                   (else #f)))))
+          ((let ((parts (binary-arguments left "or")))
+             (and parts (not (binary-arguments right "or"))
+                  (smt-smart-and right left))))
           (else (smt-app "and" (list left right)))))
 
   (define (smt-smart-or left right)
-    (cond ((smt-false? left) right)
+    (cond ((or (smt-true? left) (smt-true? right)) smt-true)
+          ((smt-false? left) right)
           ((smt-false? right) left)
+          ((smart-same? left right) left)
+          ((smart-complements? left right) smt-true)
+          ((let ((parts (binary-arguments right "and")))
+             (and parts
+                  (cond
+                   ((smart-same? left (car parts)) left)
+                   ((smart-same? left (cadr parts)) left)
+                   ((smart-complements? left (car parts))
+                    (smt-smart-or left (cadr parts)))
+                   ((smart-complements? left (cadr parts))
+                    (smt-smart-or left (car parts)))
+                   (else #f)))))
+          ((let ((parts (binary-arguments left "and")))
+             (and parts (not (binary-arguments right "and"))
+                  (smt-smart-or right left))))
           (else (smt-app "or" (list left right)))))
 
   (define (smt-smart-ite condition yes no)
     (cond ((smt-true? condition) yes)
           ((smt-false? condition) no)
+          ((smart-same? yes no) yes)
           ((and (smt-true? yes) (smt-false? no)) condition)
           ((and (smt-false? yes) (smt-true? no)) (smt-smart-not condition))
+          ((smt-true? yes) (smt-smart-or condition no))
+          ((smt-false? no) (smt-smart-and condition yes))
+          ((smt-false? yes) (smt-smart-and (smt-smart-not condition) no))
+          ((smt-true? no) (smt-smart-or (smt-smart-not condition) yes))
           (else (smt-ite condition yes no))))
 
   (define (smt-simplify-bool expression)
@@ -306,6 +581,8 @@
       ((data-pair-list) "DataPairList")
       ((val) "Val")
       ((val-list) "ValList")
+      ((native-result) "NativeRecResult")
+      ((native-fuel) "NativeFuel")
       ((g1) "G1")
       ((g2) "G2")
       ((ml) "MlResult")
@@ -338,6 +615,27 @@
   (define (smt-declare-fun name arguments sort)  (immutable-vector 'declare-fun name arguments sort))
   (define (smt-define-fun name arguments sort body)
     (immutable-vector 'define-fun name arguments sort body))
+  (define (smt-recursive-declaration name arguments sort)
+    (immutable-vector 'recursive-declaration name arguments sort))
+  (define (smt-recursive-declaration? declaration)
+    (and (vector? declaration) (= (vector-length declaration) 4)
+         (eq? (vector-ref declaration 0) 'recursive-declaration)))
+  (define (smt-recursive-declaration-name declaration)
+    (vector-ref declaration 1))
+  (define (smt-recursive-declaration-arguments declaration)
+    (vector-ref declaration 2))
+  (define (smt-recursive-declaration-sort declaration)
+    (vector-ref declaration 3))
+  (define (smt-define-funs-rec declarations bodies)
+    (immutable-vector 'define-funs-rec declarations bodies))
+  (define (smt-command-recursive-declarations command)
+    (and (vector? command) (= (vector-length command) 3)
+         (eq? (vector-ref command 0) 'define-funs-rec)
+         (vector-ref command 1)))
+  (define (smt-command-recursive-bodies command)
+    (and (vector? command) (= (vector-length command) 3)
+         (eq? (vector-ref command 0) 'define-funs-rec)
+         (vector-ref command 2)))
   (define (smt-assert expression)                (immutable-vector 'assert expression))
   (define smt-check-sat                          (immutable-vector 'check-sat))
   ;; Tactics are SMT-LIB S-expressions too.  Keep them structural for the
@@ -527,7 +825,12 @@
        (string-append "(ite "
                       (smt-render-expr (vector-ref expression 1)) " "
                       (smt-render-expr (vector-ref expression 2)) " "
-                      (smt-render-expr (vector-ref expression 3)) ")"))))
+                      (smt-render-expr (vector-ref expression 3)) ")"))
+      ((let)
+       (string-append
+        "(let ((" (vector-ref expression 1) " "
+        (smt-render-expr (vector-ref expression 2)) ")) "
+        (smt-render-expr (vector-ref expression 3)) ")"))))
 
   (define (render-binder binder)
     (string-append "(" (car binder) " " (smt-sort-render (cdr binder)) ")"))
@@ -550,6 +853,22 @@
                       (join-with-space (map render-binder (vector-ref command 2)))
                       ") " (smt-sort-render (vector-ref command 3)) " "
                       (smt-render-expr (vector-ref command 4)) ")"))
+      ((define-funs-rec)
+       (let ((declarations (vector-ref command 1))
+             (bodies (vector-ref command 2)))
+         (define (render-declaration declaration)
+           (string-append
+            "(" (smt-recursive-declaration-name declaration) " ("
+            (join-with-space
+             (map render-binder
+                  (smt-recursive-declaration-arguments declaration)))
+            ") "
+            (smt-sort-render (smt-recursive-declaration-sort declaration))
+            ")"))
+         (string-append
+          "(define-funs-rec ("
+          (join-with-space (map render-declaration declarations))
+          ") (" (join-with-space (map smt-render-expr bodies)) "))")))
       ((assert) (string-append "(assert "
                                (smt-render-expr (vector-ref command 1)) ")"))
       ((check-sat) "(check-sat)")

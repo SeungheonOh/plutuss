@@ -218,10 +218,9 @@
                    (uplc-data (list 'B (bytevector 1 2)))))
             (boolean-result #t))
    (primary "unConstrData"
-            (uplc-call "unIData" 0
-             (list (uplc-call "fstPair" 2
-                    (list (uplc-call "unConstrData" 0
-                                     (list (uplc-data data-constr)))))))
+            (uplc-call "fstPair" 2
+             (list (uplc-call "unConstrData" 0
+                              (list (uplc-data data-constr)))))
             (integer-result 7))
    (primary "unMapData"
             (uplc-call "equalsData" 0
@@ -473,11 +472,8 @@
 
 (define (recover-data-constructor-tag data-term)
   (uplc-call
-   "unIData" 0
-   (list
-    (uplc-call
-     "fstPair" 2
-     (list (uplc-call "unConstrData" 0 (list data-term)))))))
+   "fstPair" 2
+   (list (uplc-call "unConstrData" 0 (list data-term)))))
 
 (unless (equal? (getenv "PLUTUSS_SMT_GROUND_FIXTURE_ONLY") "1")
   (check-equal 'certified-ground-success-count

@@ -1,0 +1,254 @@
+;;; UPLC property predicate for the programmable-token experiment.
+;;;
+;;; The scans below are ordinary UPLC built with `(plutuss dsl)`.  In
+;;; particular, quantities are not projected in Scheme: UPLC recursively walks
+;;; TxInfo inputs/outputs and each nested Value map at solver time.
+(library (cip143 predicate)
+  (export programmable-token-violation-predicate
+          programmable-token-input-covers-output?
+          programmable-token-quantities
+          transfer-directory-currency-symbol
+          script-context-list-counts)
+  (import (chezscheme)
+          (plutuss dsl))
+
+  (define-uplc-syntax (lazy-if condition yes no)
+    (force
+     ((force (builtin ifThenElse))
+      condition
+      (delay yes)
+      (delay no))))
+
+  ;; Chez's hygienic property lookup requires application-head identifiers to
+  ;; have a visible binding even though `(uplc ...)` serializes them as UPLC
+  ;; variable names.  These values are never evaluated by Scheme.
+  (define f #f)
+  (define x #f)
+  (define v #f)
+  (define self #f)
+  (define entries #f)
+  (define entry #f)
+
+  (define pfix-hoisted
+    (uplc
+     (lam f
+       ((lam x (f (lam v ((x x) v))))
+        (lam x (f (lam v ((x x) v))))))))
+
+  (define (int-term value) (uplc (con integer ,value)))
+  (define true-term (uplc (con bool #t)))
+  (define false-term (uplc (con bool #f)))
+
+  (define (builtin1 name argument)
+    (case name
+      ((unConstrData unMapData unListData unIData unBData)
+       (uplc (,(vector 'builtin (symbol->string name)) ,argument)))
+      ((headList tailList nullList)
+       (uplc ((force ,(vector 'builtin (symbol->string name))) ,argument)))
+      (else (error 'builtin1 "unsupported builtin" name))))
+
+  ;; These direct constructors keep dynamic builtin names out of DSL syntax;
+  ;; `smt-normalize-flat-term` resolves their symbolic names exactly as it does
+  ;; names produced by `(builtin ...)`.
+  (define (builtin2 name left right forces)
+    (let loop ((count forces)
+               (term (vector 'builtin (symbol->string name))))
+      (if (= count 0)
+          (vector 'app (vector 'app term left) right)
+          (loop (- count 1) (vector 'force term)))))
+
+  (define (pair-first pair) (builtin1-pair 'fstPair pair))
+  (define (pair-second pair) (builtin1-pair 'sndPair pair))
+  (define (builtin1-pair name pair)
+    (let ((forced
+           (vector 'force
+                   (vector 'force
+                           (vector 'builtin (symbol->string name))))))
+      (vector 'app forced pair)))
+
+  (define (data-fields datum)
+    (pair-second (builtin1 'unConstrData datum)))
+
+  (define (uplc-list-head items) (builtin1 'headList items))
+  (define (uplc-list-tail items) (builtin1 'tailList items))
+
+  (define (list-nth items index)
+    (let loop ((remaining index) (current items))
+      (if (= remaining 0)
+          (uplc-list-head current)
+          (loop (- remaining 1) (uplc-list-tail current)))))
+
+  (define (data-field datum index)
+    (list-nth (data-fields datum) index))
+
+  (define (list-at items index)
+    (uplc
+     ((force (builtin headList))
+      ((force (builtin dropList)) ,index ,items))))
+
+  (define (int-add left right)
+    (builtin2 'addInteger left right 0))
+  (define (int-equal? left right)
+    (builtin2 'equalsInteger left right 0))
+  (define (int-less? left right)
+    (builtin2 'lessThanInteger left right 0))
+  (define (int-less-equal? left right)
+    (builtin2 'lessThanEqualsInteger left right 0))
+  (define (bytes-equal? left right)
+    (builtin2 'equalsByteString left right 0))
+
+  (define (lazy-and left right)
+    (uplc (lazy-if ,left ,right ,false-term)))
+
+  (define (bool-not value)
+    (uplc (lazy-if ,value ,false-term ,true-term)))
+
+  (define (and-all predicates)
+    (fold-right lazy-and true-term predicates))
+
+  (define (value-quantity currency-symbol token-name value-data)
+    ;; `lookupCoin` has the same recursive canonical-map semantics as the raw
+    ;; UPLC walk, and the SMT compiler lowers it to the prelude's recursive
+    ;; `value_outer_lookup`/`value_token_lookup` definitions.
+    (uplc
+     ((builtin lookupCoin)
+      ,currency-symbol
+      ,token-name
+      ((builtin unValueData) ,value-data))))
+
+  (define (sum-tx-out-list currency-symbol token-name tx-outs input?)
+    (let* ((entry-value
+            (if input?
+                ;; TxInInfo { outRef, resolved }; TxOut { address, value, ... }
+                (lambda (entry) (data-field (data-field entry 1) 1))
+                (lambda (entry) (data-field entry 1))))
+           (functional
+            (uplc
+             (lam self
+               (lam entries
+                 (lazy-if
+                  ((force (builtin nullList)) entries)
+                  (con integer 0)
+                  ((lam entry
+                     ((builtin addInteger)
+                      ,(value-quantity
+                        currency-symbol token-name
+                        (entry-value (uplc entry)))
+                      (self ((force (builtin tailList)) entries))))
+                   ((force (builtin headList)) entries))))))))
+      (uplc ((,pfix-hoisted ,functional) ,tx-outs))))
+
+  (define (uplc-list-length items)
+    (let ((functional
+           (uplc
+            (lam self
+              (lam entries
+                (lazy-if
+                 ((force (builtin nullList)) entries)
+                 (con integer 0)
+                 ((builtin addInteger)
+                  (con integer 1)
+                  (self ((force (builtin tailList)) entries)))))))))
+      (uplc ((,pfix-hoisted ,functional) ,items))))
+
+  ;; Follow the same witness that the production validator follows:
+  ;; TransferAct.transferProofs[0] is a reference-input index.  Its resolved
+  ;; TxOut carries an inline DirectorySetNode datum, encoded as
+  ;;   List [key, next, transferLogic, issuerLogic, globalStateCS]
+  ;; and `key` is the programmable policy/currency symbol.
+  ;;
+  ;; The production validator authenticates this node using the directory NFT
+  ;; before our property result is sequenced, so the predicate does not trust an
+  ;; arbitrary reference-input datum.
+  (define (transfer-directory-currency-symbol context)
+    (let* ((tx-info (data-field context 0))
+           (reference-inputs
+            (builtin1 'unListData (data-field tx-info 1)))
+           (transfer-redeemer (data-field context 1))
+           (transfer-proof-indices
+            (builtin1 'unListData (data-field transfer-redeemer 0)))
+           (directory-reference-index
+            (builtin1 'unIData (uplc-list-head transfer-proof-indices)))
+           (directory-reference-input
+            (list-at reference-inputs directory-reference-index))
+           (directory-output (data-field directory-reference-input 1))
+           (inline-output-datum (data-field (data-field directory-output 2) 0))
+           (directory-node-fields (builtin1 'unListData inline-output-datum))
+           (directory-key (uplc-list-head directory-node-fields)))
+      (builtin1 'unBData directory-key)))
+
+  (define (programmable-token-quantities context token-name)
+    (let* ((tx-info (data-field context 0))
+           (inputs (builtin1 'unListData (data-field tx-info 0)))
+           (outputs (builtin1 'unListData (data-field tx-info 2)))
+           (mint (data-field tx-info 4))
+           (programmable-currency-symbol
+            (transfer-directory-currency-symbol context)))
+      (values
+       (sum-tx-out-list
+        programmable-currency-symbol token-name inputs #t)
+       (sum-tx-out-list
+        programmable-currency-symbol token-name outputs #f)
+       (value-quantity
+        programmable-currency-symbol token-name mint))))
+
+  (define (programmable-token-input-covers-output? context token-name)
+    (call-with-values
+     (lambda () (programmable-token-quantities context token-name))
+     (lambda (programmable-input-quantity
+              programmable-output-quantity
+              programmable-mint-quantity)
+       ;; `programmable-mint-quantity` is returned for the loose ledger-validity
+       ;; condition; the requested property itself is exactly output <= input.
+       (int-less-equal?
+        programmable-output-quantity programmable-input-quantity))))
+
+  (define (script-context-list-counts context)
+    (let* ((tx-info (data-field context 0))
+           (inputs (builtin1 'unListData (data-field tx-info 0)))
+           (reference-inputs (builtin1 'unListData (data-field tx-info 1)))
+           (outputs (builtin1 'unListData (data-field tx-info 2))))
+      (values (uplc-list-length inputs)
+              (uplc-list-length outputs)
+              (uplc-list-length reference-inputs))))
+
+  (define (programmable-token-violation-predicate context token-name)
+    (let* ((tx-info (data-field context 0))
+           (inputs (builtin1 'unListData (data-field tx-info 0)))
+           (reference-inputs (builtin1 'unListData (data-field tx-info 1)))
+           (outputs (builtin1 'unListData (data-field tx-info 2)))
+           (input-count (uplc-list-length inputs))
+           (output-count (uplc-list-length outputs))
+           (reference-input-count (uplc-list-length reference-inputs)))
+      (call-with-values
+       (lambda () (programmable-token-quantities context token-name))
+       (lambda (programmable-input-quantity
+                programmable-output-quantity
+                programmable-mint-quantity)
+         ;; This is intentionally a loose, bounded validity domain.  The
+         ;; context skeleton supplies ledger-shaped owners, proofs,
+         ;; withdrawals and reference inputs.  The `*-count` expressions only
+         ;; bound traversal size; every balance expression below is the amount
+         ;; returned by lookupCoin for the linked-list policy and TOKEN-NAME.
+         (and-all
+          (list
+           (int-less? (int-term 0) programmable-input-quantity)
+           (int-less-equal? programmable-input-quantity (int-term 20))
+           (int-less-equal? (int-term 0) programmable-mint-quantity)
+           (int-less-equal? programmable-mint-quantity (int-term 20))
+           (int-less-equal? (int-term 0) programmable-output-quantity)
+           (int-less-equal? programmable-output-quantity (int-term 40))
+           (int-less-equal? input-count (int-term 2))
+           (int-less-equal? output-count (int-term 2))
+           (int-less-equal? reference-input-count (int-term 3))
+           (int-equal?
+            (int-add programmable-input-quantity
+                     programmable-mint-quantity)
+            programmable-output-quantity)
+           ;; Negation of the requested quantity relation:
+           ;;   input quantity >= output quantity
+           (bool-not
+            (int-less-equal?
+             programmable-output-quantity
+             programmable-input-quantity))))))))
+)
