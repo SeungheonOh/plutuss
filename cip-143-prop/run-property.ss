@@ -19,6 +19,7 @@
         (cip143 context)
         (cip143 predicate)
         (prefix (cip143 symbolic-context) arbitrary:)
+        (prefix (cip143 ledger-symbolic-context) ledger:)
         (prefix (cip143 bounded-symbolic-context) bounded:))
 
 (z3-command "z3 -T:90 -smt2 -in")
@@ -107,13 +108,20 @@
    paths))
 
 (define (case-components case-name token-mode maximum-length)
-  (if (memq case-name '(symbolic-context symbolic-witness))
+  (if (memq case-name
+            '(symbolic-context ledger-symbolic-context symbolic-witness))
       (let* ((arbitrary? (eq? case-name 'symbolic-context))
+             (ledger? (eq? case-name 'ledger-symbolic-context))
              (context-declarations
-              (if arbitrary?
+              (cond
+               (arbitrary?
                 (arbitrary:length-bounded-symbolic-script-context-declarations
-                 maximum-length)
-                (bounded:bounded-symbolic-script-context-declarations)))
+                 maximum-length))
+               (ledger?
+                (ledger:ledger-symbolic-script-context-declarations
+                 maximum-length))
+               (else
+                (bounded:bounded-symbolic-script-context-declarations))))
              (observation-declarations
               (if arbitrary?
                   '()
@@ -131,18 +139,24 @@
         (values
          #f '()
          (append context-declarations observation-declarations)
-         (if arbitrary?
-             (arbitrary:length-bounded-symbolic-script-context-term)
-             (bounded:bounded-symbolic-script-context-term))
-         (if arbitrary?
-             (arbitrary:length-bounded-symbolic-token-name-term)
-             (bounded:bounded-symbolic-token-name-term))
+         (cond
+          (arbitrary?
+           (arbitrary:length-bounded-symbolic-script-context-term))
+          (ledger?
+           (ledger:ledger-symbolic-script-context-term maximum-length))
+          (else (bounded:bounded-symbolic-script-context-term)))
+         (cond
+          (arbitrary?
+           (arbitrary:length-bounded-symbolic-token-name-term))
+          (ledger?
+           (ledger:ledger-symbolic-token-name-term maximum-length))
+          (else (bounded:bounded-symbolic-token-name-term)))
          (and
           (not arbitrary?)
           (list (smt-parameter first-observation-index)
                 (smt-parameter (+ first-observation-index 1))
                 (smt-parameter (+ first-observation-index 2))))
-         (and arbitrary? maximum-length)))
+         (and (or arbitrary? ledger?) maximum-length)))
       (let* ((datum (read-cbor-hex-data (fixture-path case-name)))
          (paths
           (find-asset-quantity-paths
@@ -331,6 +345,14 @@
                "symbolic lengths + context shell + token name\n"
                "collection cardinalities: independently chosen from 0 "
                "through the maximum (upper bound only; not fixed)\n"))
+             ((ledger-symbolic-context)
+              (string-append
+               "symbolic inputs: Ledger-API-shaped collection elements + "
+               "four symbolic lengths + WSC datum payloads + token name\n"
+               "collection cardinalities: independently chosen from 0 "
+               "through the maximum (upper bound only; not fixed)\n"
+               "structure boundary: Plutus ledger types are constructed; "
+               "WSC-specific inline datum payloads remain symbolic Data\n"))
              (else
               "symbolic inputs: 67 fixed-shape leaves + context shell + token name\n"))
            (case scope

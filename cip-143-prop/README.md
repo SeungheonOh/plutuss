@@ -109,7 +109,7 @@ exists context, token_name.
   and production_validator(context) succeeds
   and loose_ledger_bounds_and_selected_asset_conservation(context, token_name)
   and selected_output_quantity
-        > selected_input_quantity + selected_mint_quantity
+        > selected_input_quantity
 ```
 
 Consequently, `unsat` proves the requested implication over this bounded loose
@@ -129,6 +129,31 @@ separate conservative 32-field frontier. Crossing it produces a compiler
 timeout outcome, never success. Every well-formed ledger constructor used by
 this schema is below that frontier (the largest fixed shell here is the
 16-field `TxInfo`).
+
+### Ledger-shaped variable-cardinality diagnostic
+
+`ledger-symbolic-context` enforces the Plutus Ledger API envelope by
+construction while leaving WSC-specific payloads symbolic. Inputs and
+reference inputs are `TxInInfo`; their resolved values and every output are
+`TxOut` values with correctly encoded `TxOutRef`, `Address`, `Credential`,
+`Value`, `OutputDatum`, and optional reference-script fields. `TxInfo` also
+uses correctly encoded withdrawals, signatories, validity interval, datum-map
+entries, transaction ID, governance empties, and optional treasury fields.
+
+The input, reference-input, output, and datum-map cardinalities are four
+independent SMT integers. Each collection is an actual prefix list/map whose
+length is selected from zero through `MAX_LENGTH`; no collection is required
+to have the maximum cardinality. Currency symbols, token names, quantities,
+hashes, indexes, credentials, inline datum payloads, and the queried token name
+remain symbolic.
+
+This mode intentionally does not constrain WSC-specific inline data to
+`ProgrammableLogicGlobalParams` or `DirectorySetNode`, nor does it constrain
+the four `TransferAct` proof lists to their WSC element schemas. It tests
+whether Ledger API structure alone is sufficient to make the query tractable.
+It uses the transfer-relevant Ledger constructor variants rather than
+enumerating every constructor of every Ledger sum type, so it is a diagnostic
+subdomain and cannot establish a universal `unsat` result by itself.
 
 ### Legacy fixed-shape diagnostic
 
@@ -163,7 +188,7 @@ These fixture cases are retained as fast regressions. They are not used by the
 
 ## Running
 
-Run the property compiler from the Plutuss repository root. The first two
+Run the property compiler from the Plutuss repository root. The first three
 commands need the production script artifact but do not read a context
 fixture; only the later regression commands require generated fixtures.
 
@@ -171,6 +196,10 @@ fixture; only the later regression commands require generated fixtures.
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss \
   symbolic-context native symbolic-token combined 250 20
+
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  ledger-symbolic-context native symbolic-token combined 250 20
 
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss \
@@ -265,6 +294,23 @@ points to 25 native functions, but its non-recursive symbolic decoder produced
 89,348,937 bytes of SMT-LIB in 64.294 seconds. The overall run hit its
 120-second cap during Z3 solving at about 4.37 GB RSS. That timeout does not
 affect the concrete counterexample or make the universal property plausible.
+
+Enforcing only the Plutus Ledger API structure did not make Z3 tractable. The
+`ledger-symbolic-context` run with maximum length 2—the smallest bound that
+contains the known one-input/two-output/two-reference-input witness—produced
+82,122,081 bytes of SMT-LIB in 53.983 seconds. Z3 returned no status after its
+90.622-second limit and the run reached about 4.70 GB RSS. With the requested
+maximum length 20, compilation took 61.603 seconds, produced 82,547,126 bytes,
+and Z3 again returned no status after 90.594 seconds at about 3.90 GB RSS.
+
+The typed-Ledger predicate without the production validator was only 398,861
+bytes, but it also returned no status after 90.098 seconds. That predicate
+already performs the WSC-specific chain from `TransferAct` proof index through
+the selected reference input and raw inline `DirectorySetNode` datum to its
+currency symbol. The measurement therefore isolates the next solver barrier:
+Ledger structure alone is insufficient; the remaining WSC datum and proof
+schemas must be represented structurally to avoid asking Z3 to synthesize them
+from arbitrary `Data`.
 
 For comparison, the ground no-mint context (input 4, mint 0, output 4) returned
 `unsat` in 28 ms of solver time.
