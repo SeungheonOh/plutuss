@@ -1,14 +1,18 @@
 ;;; Fixture-free symbolic Plutus V3 ScriptContext with a typed ledger envelope.
 ;;;
-;;; Inputs, reference inputs, and outputs are genuinely unbounded SMT
-;;; `DataList`s. Native recursive schema predicates constrain every element to
-;;; the Ledger API envelope used by this experiment without choosing a list
-;;; cardinality. Every inline UTxO datum is either a WSC global-parameters
-;;; record, a WSC directory-node record, or the unrelated datum `I 42`.
+;;; Inputs, reference inputs, and outputs are symbolic SMT `DataList`s. Native
+;;; recursive schema predicates constrain every element to the Ledger API
+;;; envelope and impose an experiment-only static ceiling of 20 cells,
+;;; independent of UPLC CEK fuel. Every inline UTxO datum is either a WSC
+;;; global-parameters record, a WSC directory-node record, or the unrelated
+;;; datum `I 42`.
 (library (cip143 ledger-symbolic-context)
   (export ledger-symbolic-script-context-declarations
           ledger-symbolic-script-context-term
-          ledger-symbolic-token-name-term)
+          ledger-symbolic-token-name-term
+          ledger-transaction-list-maximum
+          ledger-transaction-data-maximum-depth
+          ledger-transaction-data-maximum-width)
   (import (chezscheme)
           (plutuss smt compiler)
           (plutuss smt syntax))
@@ -16,6 +20,14 @@
   (define datum-maximum-depth 2)
   (define datum-maximum-width 5)
   (define datum-map-maximum 5)
+  (define symbolic-bytes-maximum 64)
+  ;; These generic declaration bounds let the checked compiler accept the
+  ;; three independently symbolic DataLists. The experiment-owned query
+  ;; extension replaces their generic guards with the stricter schema guards
+  ;; in ledger-smt-schema-forms.ss before sending the script to Z3.
+  (define ledger-transaction-list-maximum 20)
+  (define ledger-transaction-data-maximum-depth 8)
+  (define ledger-transaction-data-maximum-width 5)
 
   (define (ensure-valid-maximum maximum)
     (unless (and (integer? maximum) (exact? maximum)
@@ -47,51 +59,31 @@
                   (smt-le symbol (smt-int upper)))))
           symbol))
       (define (fresh-bytes stem)
-        (let ((name (fresh-name stem)))
-          (add! (symbolic-bytes name))
-          (smt-sym (smt-sanitize name))))
+        (let* ((name (fresh-name stem))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add! (symbolic-bounded-bytes name symbolic-bytes-maximum))
+          symbol))
       (define (fresh-nonempty-bytes stem)
         (let* ((name (fresh-name stem))
                (symbol (smt-sym (smt-sanitize name))))
           (add!
            (symbolic-declaration-with-assumptions
-            (symbolic-bytes name)
+            (symbolic-bounded-bytes name symbolic-bytes-maximum)
             (list (smt-gt (smt-seq-length symbol) (smt-int 0)))))
           symbol))
       (define (fresh-data stem)
         (let* ((name (fresh-name stem))
                (symbol (smt-sym (smt-sanitize name))))
-          (add!
-           (symbolic-declaration-with-assumptions
-            (symbolic-data name)
-            (list
-             (smt-app
-              "data_bounded"
-              (list symbol
-                    (smt-int datum-maximum-depth)
-                    (smt-int datum-maximum-width))))))
+          (add! (symbolic-bounded-data
+                 name datum-maximum-depth datum-maximum-width))
           symbol))
       (define (fresh-data-list stem)
         (let* ((name (fresh-name stem))
                (symbol (smt-sym (smt-sanitize name))))
           (add!
-           (symbolic-declaration-with-assumptions
-            (symbolic-data-list name)
-            (list
-             (smt-app
-              "dlist_bounded"
-              (list symbol
-                    (smt-int datum-maximum-depth)
-                    (smt-int datum-maximum-width)
-                    (smt-int datum-maximum-width))))))
-          symbol))
-      (define (fresh-ledger-data-list stem predicate arguments)
-        (let* ((name (fresh-name stem))
-               (symbol (smt-sym (smt-sanitize name))))
-          (add!
-           (symbolic-declaration-with-assumptions
-            (symbolic-data-list name)
-            (list (smt-app predicate (cons symbol arguments)))))
+           (symbolic-bounded-data-list
+            name datum-maximum-depth datum-maximum-width
+            datum-maximum-width))
           symbol))
 
       (define dnil (smt-app "DNil" '()))
@@ -136,8 +128,8 @@
       (define (script-credential stem)
         (dconstr 1 (list (db (fresh-bytes stem)))))
       ;; Mint has no Ada entry. Inputs and outputs use the matching Ledger Value
-      ;; shape in `ledger_v3_value_valid`, applied recursively to their
-      ;; unbounded list declarations below.
+      ;; shape in `ledger_v3_value_valid`, applied recursively to their static
+      ;; 20-cell list domain below.
       (define (asset-entry stem quantity-lower quantity-upper)
         (let ((currency
                (db (fresh-nonempty-bytes (string-append stem "_cs"))))
@@ -155,16 +147,32 @@
         (fresh-bounded-int "datums_length" 0 datum-limit))
 
       (define inputs
-        (fresh-ledger-data-list
-         "tx_inputs" "ledger_v3_tx_in_info_list_valid"
-         (list (smt-bool #f))))
+        (let* ((name (fresh-name "tx_inputs"))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-bounded-data-list
+            name ledger-transaction-data-maximum-depth
+            ledger-transaction-data-maximum-width
+            ledger-transaction-list-maximum))
+          symbol))
       (define reference-inputs
-        (fresh-ledger-data-list
-         "tx_reference_inputs" "ledger_v3_tx_in_info_list_valid"
-         (list (smt-bool #t))))
+        (let* ((name (fresh-name "tx_reference_inputs"))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-bounded-data-list
+            name ledger-transaction-data-maximum-depth
+            ledger-transaction-data-maximum-width
+            ledger-transaction-list-maximum))
+          symbol))
       (define outputs
-        (fresh-ledger-data-list
-         "tx_outputs" "ledger_v3_tx_out_list_valid" '()))
+        (let* ((name (fresh-name "tx_outputs"))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-bounded-data-list
+            name ledger-transaction-data-maximum-depth
+            ledger-transaction-data-maximum-width
+            ledger-transaction-list-maximum))
+          symbol))
       (define datum-entries
         (make-slots
          datum-limit
@@ -236,8 +244,8 @@
         (dconstr 0 (list tx-info transfer-redeemer script-info)))
       (define context-name "ledger_script_context")
       (define token-name "token_name")
-      (add! (symbolic-data-shaped context-name context-expression))
-      (add! (symbolic-bytes token-name))
+      (add! (symbolic-data-composed context-name context-expression))
+      (add! (symbolic-bounded-bytes token-name symbolic-bytes-maximum))
       (values (reverse declarations) context-expression)))
 
   (define (ledger-symbolic-script-context-declarations maximum)

@@ -39,9 +39,10 @@
     (string-core . 1)
     (datatype-core . 7)
     (integer-division-support . 2)
-    (bytes-validation . 2)
+    (bytes-validation . 4)
     (string-validation . 3)
     (data-validation . 1)
+    (data-bounds . 1)
     (integer-division-body . 4)
     (bytes-ordering . 3)
     (list . 5)
@@ -49,9 +50,9 @@
     (advanced-bytes . 38)
     (exp-mod . 8)
     (value . 19)
-    (native-recursion . 1)))
+    (native-recursion . 8)))
 
-(check-equal "full prelude length" 105 (length compiler-full-prelude-forms))
+(check-equal "full prelude length" 115 (length compiler-full-prelude-forms))
 (check-equal "core prelude length" 9 (length compiler-core-prelude-forms))
 (check-equal
  "named section lengths"
@@ -99,16 +100,16 @@
 (check-equal "boolean-only" 0 (forms-length (list smt-true)))
 (check-equal "sanitized integer symbol" 0
              (forms-length (list (smt-sym "$u$120"))))
-(check-equal "bytes validation" 3
+(check-equal "bytes validation" 5
              (forms-length
               (list (smt-app "bytes_valid" (list (smt-sym "$u$120"))))))
 (check-equal "string validation" 4
              (forms-length
               (list (smt-app "ustring_valid" (list (smt-sym "$u$120"))))))
-(check-equal "data validation" 15
+(check-equal "data validation" 17
              (forms-length
               (list (smt-app "data_valid" (list (smt-sym "$u$120"))))))
-(check-equal "value validation" 15
+(check-equal "value validation" 17
              (forms-length
               (list (smt-app "val_valid" (list (smt-sym "$u$120"))))))
 (check-equal "bytes literal" 1
@@ -151,11 +152,11 @@
 (check-equal "known datatype tester" 9
              (forms-length
               (list (smt-is-ctor "VInt"
-                                 (smt-app "VInt" (list (smt-int 1)))))))
-(check-equal "unknown helper fails closed to full prelude" 105
+                                 (smt-sym "$u$120")))))
+(check-equal "unknown helper fails closed to full prelude" 115
              (forms-length
               (list (smt-app "future_unregistered_helper" '()))))
-(check-equal "visit-budget exhaustion fails closed to full prelude" 105
+(check-equal "visit-budget exhaustion fails closed to full prelude" 115
              (forms-length (make-list 100001 smt-true)))
 
 ;;; ---- Z3 acceptance -----------------------------------------------------

@@ -46,8 +46,8 @@ It then calls the CIP-153 `lookupCoin` builtin for a symbolic token name in
 every input and output `Value`, recursively sums those quantities, and looks up
 the mint quantity under the same `(currency symbol, token name)`. Collection
 lengths are never used as token amounts. In `ledger-symbolic-context`, the
-three transaction collections have no explicit cardinality constraint; their
-observable traversal remains limited by the compiler's CEK-fuel semantics.
+three transaction collections are independently capped at 20 cells by static
+SMT schema fuel. This bound is independent of CEK-fuel semantics.
 
 The satisfiability query is the negation of the requested relation:
 
@@ -56,6 +56,9 @@ production withdrawal validator succeeds
 and 0 < input_qty <= 20
 and 0 <= mint_qty <= 20
 and 0 <= output_qty <= 40
+and inputs_length <= 20
+and outputs_length <= 20
+and reference_inputs_length <= 20
 and input_qty + mint_qty = output_qty
 and output_qty > input_qty
 ```
@@ -129,8 +132,8 @@ this schema is below that frontier (the largest fixed shell here is the
 ### Ledger-shaped variable-cardinality diagnostic
 
 `ledger-symbolic-context` declares inputs, reference inputs, and outputs as
-three recursive SMT `DataList` values with no length aliases or numeric length
-assertions. Native SMT predicates recursively constrain every element to the
+three recursive SMT `DataList` values. Native SMT predicates receive a static
+fuel of 20, reject non-empty tails at exhaustion, and constrain every element to the
 same transfer-relevant Plutus V3 envelope used by the earlier fixed-prefix
 experiment: `TxInInfo`, resolved `TxOut`, `TxOutRef`, `Address`, `Credential`,
 `Value`, inline `OutputDatum`, and no reference script. TxOut values contain a
@@ -153,32 +156,60 @@ UnrelatedDatum
 
 This shape enforcement is not implemented as a UPLC context builder or UPLC
 pre-checker. The production UPLC receives the symbolic context directly and
-performs its normal decoding. The extra recursive functions belong to the SMT
-prelude and therefore do not alter the UPLC program being analyzed.
+performs its normal decoding. All Ledger/WSC definitions live under this
+directory in `lib/cip143/ledger-smt-schema-forms.ss`; none are part of the
+Plutuss compiler or its standard prelude. The experiment attaches them to the
+compiled SMT script in `lib/cip143/ledger-smt-query.ss`, so they do not alter
+the UPLC program being analyzed.
 
 The auxiliary transaction datum map and the four `TransferAct` proof lists
 remain bounded arbitrary `Data` with nested-container depth two and internal
-list/map width five. In this mode, `MAX_LENGTH` affects only the auxiliary datum
-map (capped at five); it does not bound inputs, outputs, or reference inputs.
+list/map width five. Every symbolic byte string is checked by a separate
+64-step validator. These static bounds are literal SMT arguments and never
+derive from CEK fuel. In this mode, `MAX_LENGTH` affects only the auxiliary
+datum map (capped at five); the transaction-list ceiling is the fixed SMT value
+20.
+
+The compiler checks the inputs as generic bounded declarations and validates
+the constructed outer `ScriptContext` compositionally. After compilation, the
+CIP-specific structural transformer identifies exactly the input,
+reference-input, and output declarations, removes their three generic guards,
+and substitutes the stricter 20-step schema guards. Auxiliary declarations
+retain their bounded `Data` guards. Consequently the final experiment query has
+no duplicate generic `data_valid`, `dlist_valid`, or `bytes_valid` assumptions
+traversing the same symbolic values.
 
 This mode uses the transfer-relevant Ledger constructor variants rather than
 enumerating every constructor of every Ledger sum type, so it remains a
 diagnostic subdomain and cannot establish a universal `unsat` result by itself.
-It tests the production validator over unbounded transaction-list cardinality
-while excluding unrelated malformed Ledger envelopes. A full compile at CEK
-fuel 250 currently produces:
+It tests the production validator over transaction lists of up to 20 elements
+while excluding unrelated malformed Ledger envelopes. With CEK fuel 250, the
+bounded predicate without the production validator produced:
+
+```text
+recognized UPLC recursion points: 2
+native recursive UPLC functions: 6
+compile time: 73 ms
+SMT-LIB: 347,610 bytes
+Z3: sat after 142.108 s
+model quantities: input 15, mint 16, output 31
+peak process RSS: approximately 220 MiB
+```
+
+That model satisfies the loose predicate but does not establish that the
+production validator accepts the context. The complete query produced:
 
 ```text
 recognized UPLC recursion points: 8
 native recursive UPLC functions: 16
-compile time: 54.44 s
-SMT-LIB: 79,998,641 bytes
-Z3: timed out after 90.56 s without sat/unsat
-peak process RSS: approximately 3.68 GiB
+compile time: 51.256 s
+SMT-LIB: 79,994,365 bytes
+Z3: no sat/unsat result after 90.536 s
+peak process RSS: approximately 3.79 GiB
 ```
 
-The schema change therefore compiles and removes the explicit collection caps,
-but it does not yet make the complete negative-space query tractable for Z3.
+Static validation removes the accidental unbounded traversals, but it does not
+by itself make the combined negative-space search tractable.
 
 ### Legacy fixed-shape diagnostic
 
@@ -250,7 +281,7 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 The fifth argument overrides the CEK fuel (the default is `100000`). In legacy
 `symbolic-context`, the sixth sets the inclusive collection-length upper bound.
 In `ledger-symbolic-context`, it only lowers the auxiliary datum-map cap; the
-three transaction lists remain unbounded:
+three transaction lists retain their static 20-cell SMT ceiling:
 
 ```sh
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
@@ -323,22 +354,13 @@ points to 25 native functions, but its non-recursive symbolic decoder produced
 120-second cap during Z3 solving at about 4.37 GB RSS. That timeout does not
 affect the concrete counterexample or make the universal property plausible.
 
-Enforcing only the Plutus Ledger API structure did not make Z3 tractable. The
-`ledger-symbolic-context` run with maximum length 2—the smallest bound that
-contains the known one-input/two-output/two-reference-input witness—produced
-82,122,081 bytes of SMT-LIB in 53.983 seconds. Z3 returned no status after its
-90.622-second limit and the run reached about 4.70 GB RSS. With the requested
-maximum length 20, compilation took 61.603 seconds, produced 82,547,126 bytes,
-and Z3 again returned no status after 90.594 seconds at about 3.90 GB RSS.
-
-The typed-Ledger predicate without the production validator was only 398,861
-bytes, but it also returned no status after 90.098 seconds. That predicate
-already performs the WSC-specific chain from `TransferAct` proof index through
-the selected reference input and raw inline `DirectorySetNode` datum to its
-currency symbol. The measurement therefore isolates the next solver barrier:
-Ledger structure alone is insufficient; the remaining WSC datum and proof
-schemas must be represented structurally to avoid asking Z3 to synthesize them
-from arbitrary `Data`.
+Earlier Ledger-shape experiments retained generic recursive validity guards and
+also timed out. The current static-domain run removes those guards and reduces
+the predicate to 347,610 bytes, but that predicate still needed 142.108 seconds
+to find a loose `sat` model. The complete production-validator query remained
+unresolved after 90.536 seconds. This isolates the remaining solver barrier to
+the recursive proof/reference-input/asset lookup relation and the production
+validator, rather than unbounded input-schema validation.
 
 For comparison, the ground no-mint context (input 4, mint 0, output 4) returned
 `unsat` in 28 ms of solver time.

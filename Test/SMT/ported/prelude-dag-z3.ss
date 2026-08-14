@@ -16,7 +16,7 @@
   (length (compiler-prelude-forms-for-assertions expressions)))
 
 (check-equal 'full-prelude-count
-             (length compiler-full-prelude-forms) 105)
+             (length compiler-full-prelude-forms) 115)
 (check-equal 'core-prelude-count
              (length compiler-core-prelude-forms) 9)
 (check-equal 'empty-prelude (prelude-count '()) 0)
@@ -26,16 +26,16 @@
               (symbolic-declaration-assumptions (symbolic-integer "x"))) 0)
 (check-equal 'bytes-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-bytes "x"))) 3)
+              (symbolic-declaration-assumptions (symbolic-bytes "x"))) 5)
 (check-equal 'string-validation-prelude
              (prelude-count
               (symbolic-declaration-assumptions (symbolic-string "x"))) 4)
 (check-equal 'data-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-data "x"))) 15)
+              (symbolic-declaration-assumptions (symbolic-data "x"))) 17)
 (check-equal 'value-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-value "x"))) 15)
+              (symbolic-declaration-assumptions (symbolic-value "x"))) 17)
 (check-equal 'bytes-literal-prelude
              (prelude-count (list (smt-bytes (bytevector 1)))) 1)
 (check-equal 'string-literal-prelude
@@ -72,10 +72,10 @@
 (check-equal 'known-tester-prelude
              (prelude-count
               (list (smt-is-ctor
-                     "VInt" (smt-app "VInt" (list (smt-int 1)))))) 9)
+                     "VInt" (smt-sym "$u$120")))) 9)
 (check-equal 'unknown-helper-conservative-full-prelude
              (prelude-count
-              (list (smt-app "future_unregistered_helper" '()))) 105)
+              (list (smt-app "future_unregistered_helper" '()))) 115)
 
 (define (status-script declarations formula)
   (make-smt-command-script

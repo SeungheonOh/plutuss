@@ -22,7 +22,9 @@
           smt-normalize-flat-assertion smt-normalize-query
           smt-normalize-flat-query
           symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-          symbolic-data symbolic-value symbolic-constructor-tag
+          symbolic-data symbolic-bounded-bytes symbolic-bounded-data
+          symbolic-bounded-data-list symbolic-data-composed
+          symbolic-value symbolic-constructor-tag
           symbolic-declaration? symbolic-declaration-name
           symbolic-declaration-sort symbolic-declaration-value
           symbolic-declaration-assumptions

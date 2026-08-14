@@ -937,9 +937,8 @@
           (cond
            (binding
             (fresh-id)
-            ;; A recursive body can itself construct another fixpoint (the
-            ;; production programmable-token scanner does this for its nested
-            ;; Value-map walk).  Discover that body under its lambda-lifted
+            ;; A recursive body can itself construct another fixed point.
+            ;; Discover that body under its lambda-lifted
             ;; first-order environment before recording the outer definition.
             ;; All generated declarations share one define-funs-rec group, so
             ;; references are valid regardless of declaration order.

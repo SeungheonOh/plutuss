@@ -562,7 +562,9 @@
       ("uplc_tdiv" (int int) int) ("uplc_tmod" (int int) int)
       ("uplc_div" (int int) int) ("uplc_mod" (int int) int)
       ("bytes_lt" (bytes bytes) bool) ("bytes_le" (bytes bytes) bool)
-      ("bytes_valid" (bytes) bool) ("ustring_valid" (string) bool)
+      ("bytes_valid" (bytes) bool)
+      ("bytes_valid_bounded" (bytes int) bool)
+      ("ustring_valid" (string) bool)
       ("value_qty_valid" (int) bool)
       ("value_token_map_valid" (data-pair-list bytes bool) bool)
       ("value_outer_map_valid" (data-pair-list bytes bool) bool)
@@ -597,21 +599,6 @@
       ("data_bounded" (data int int) bool)
       ("dlist_bounded" (data-list int int int) bool)
       ("dplist_bounded" (data-pair-list int int int) bool)
-      ("ledger_v3_credential_valid" (data) bool)
-      ("ledger_v3_credential_tag_valid" (data int) bool)
-      ("ledger_v3_staking_hash_pubkey_valid" (data) bool)
-      ("ledger_v3_address_valid" (data bool) bool)
-      ("ledger_v3_tx_out_ref_valid" (data) bool)
-      ("ledger_v3_single_asset_map_valid" (data bool) bool)
-      ("ledger_v3_value_valid" (data) bool)
-      ("wsc_global_params_datum_valid" (data) bool)
-      ("wsc_directory_node_datum_valid" (data) bool)
-      ("wsc_utxo_datum_valid" (data) bool)
-      ("ledger_v3_output_datum_valid" (data) bool)
-      ("ledger_v3_tx_out_valid" (data bool) bool)
-      ("ledger_v3_tx_in_info_valid" (data bool) bool)
-      ("ledger_v3_tx_in_info_list_valid" (data-list bool) bool)
-      ("ledger_v3_tx_out_list_valid" (data-list) bool)
       ("VInt" (int) val) ("VBytes" (bytes) val)
       ("VString" (string) val) ("VBool" (bool) val)
       ("VUnit" () val) ("VList" (val-list) val)
@@ -705,7 +692,9 @@
            (find (lambda (declaration)
                    (string=? (symbolic-declaration-name declaration) name))
                  declarations)))
-      (and found (symbolic-declaration-sort found))))
+      (and found
+           (declaration-semantic-sort
+            (symbolic-declaration-sort found)))))
 
   (define (local-symbol-sort local-symbols name)
     (let ((found
@@ -903,18 +892,11 @@
     '("not" "and" "or" "=" "+" "-" "*" "<" "<=" ">" ">="
       "seq.++" "seq.len" "uplc_encodeUtf8" "valid_utf8"
       "same_sign" "abs_int" "bytes_lt" "bytes_le"
-      "bytes_valid" "ustring_valid" "data_valid" "dlist_valid"
+      "bytes_valid" "bytes_valid_bounded" "ustring_valid"
+      "data_valid" "dlist_valid"
       "dplist_valid" "val_valid" "vlist_valid" "const_val_valid"
       "const_vlist_valid" "data_bounded" "dlist_bounded"
       "dplist_bounded"
-      "ledger_v3_credential_valid" "ledger_v3_credential_tag_valid"
-      "ledger_v3_staking_hash_pubkey_valid" "ledger_v3_address_valid"
-      "ledger_v3_tx_out_ref_valid" "ledger_v3_single_asset_map_valid"
-      "ledger_v3_value_valid" "wsc_global_params_datum_valid"
-      "wsc_directory_node_datum_valid" "wsc_utxo_datum_valid"
-      "ledger_v3_output_datum_valid" "ledger_v3_tx_out_valid"
-      "ledger_v3_tx_in_info_valid" "ledger_v3_tx_in_info_list_valid"
-      "ledger_v3_tx_out_list_valid"
       "value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
       "value_data_valid" "value_token_union_defined"
       "value_outer_union_defined" "value_token_union"
@@ -1043,12 +1025,148 @@
                       (symbolic-declaration-assumptions declaration)))
             required))))
 
+  (define (metadata-sort? sort tag length)
+    (and (vector? sort)
+         (= (vector-length sort) length)
+         (eq? (vector-ref sort 0) tag)))
+
+  (define (declaration-raw-sort declarations name)
+    (let ((found
+           (find (lambda (declaration)
+                   (string=? (symbolic-declaration-name declaration) name))
+                 declarations)))
+      (and found (symbolic-declaration-sort found))))
+
+  ;; Composed Data may refer only to declarations whose checked kind supplies
+  ;; the corresponding validity guard.  In particular, composed-data cannot
+  ;; refer to another composed-data declaration, which rules out equality
+  ;; cycles with no validating leaf.
+  (define (composed-reference-safe? declarations self-name expression expected)
+    (and
+     (eq? (smt-expr-tag expression) 'sym)
+     (let* ((name (vector-ref expression 1))
+            (sort (and (not (string=? name self-name))
+                       (declaration-raw-sort declarations name))))
+       (case expected
+         ((int) (eq? sort 'int))
+         ((bytes)
+          (or (eq? sort 'bytes)
+              (metadata-sort? sort 'bounded-bytes 2)))
+         ((data)
+          (or (eq? sort 'data)
+              (metadata-sort? sort 'bounded-data 3)))
+         ((data-list)
+          (or (eq? sort 'data-list)
+              (metadata-sort? sort 'bounded-data-list 4)))
+         ((data-pair-list) (eq? sort 'data-pair-list))
+         (else #f)))))
+
+  (define (exact-constructor-application? expression name arity)
+    (and (eq? (smt-expr-tag expression) 'app)
+         (string=? (vector-ref expression 1) name)
+         (= (length (vector-ref expression 2)) arity)))
+
+  ;; Prove validity of the restricted constructor language emitted by the
+  ;; fixture-free context builder.  This is a compiler-side compositional
+  ;; check, not an SMT assumption and not a UPLC pre-checker.
+  (define (composed-data-expression-safe? declarations self-name expression
+                                          expected)
+    (case (smt-expr-tag expression)
+      ((sym)
+       (or
+        (composed-reference-safe?
+         declarations self-name expression expected)
+        (and (eq? expected 'bytes)
+             (string=? (vector-ref expression 1)
+                       "(as seq.empty Bytes)"))))
+      ((int) (eq? expected 'int))
+      ((bytes) (eq? expected 'bytes))
+      ((data-lit) (eq? expected 'data))
+      ((data-list-lit) (eq? expected 'data-list))
+      ((data-pair-list-lit) (eq? expected 'data-pair-list))
+      ((ite)
+       (and
+        (expression-totality-safe? (vector-ref expression 1))
+        (expression-has-sort? declarations (vector-ref expression 1) 'bool)
+        (composed-data-expression-safe?
+         declarations self-name (vector-ref expression 2) expected)
+        (composed-data-expression-safe?
+         declarations self-name (vector-ref expression 3) expected)))
+      ((app)
+       (let ((arguments (vector-ref expression 2)))
+         (case expected
+           ((data)
+            (cond
+             ((exact-constructor-application? expression "DConstr" 2)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'int)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data-list)))
+             ((exact-constructor-application? expression "DMap" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'data-pair-list))
+             ((exact-constructor-application? expression "DList" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'data-list))
+             ((exact-constructor-application? expression "DI" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'int))
+             ((exact-constructor-application? expression "DB" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'bytes))
+             (else #f)))
+           ((data-list)
+            (cond
+             ((exact-constructor-application? expression "DNil" 0) #t)
+             ((exact-constructor-application? expression "DCons" 2)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data-list)))
+             (else #f)))
+           ((data-pair-list)
+            (cond
+             ((exact-constructor-application? expression "DPNil" 0) #t)
+             ((exact-constructor-application? expression "DPCons" 3)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (caddr arguments) 'data-pair-list)))
+             (else #f)))
+           (else #f))))
+      (else #f)))
+
   (define (declaration-input-safe-core? declarations declaration)
     (let ((name (symbolic-declaration-name declaration))
           (sort (symbolic-declaration-sort declaration))
           (value (symbolic-declaration-value declaration)))
       (and
-       (case sort
+       (cond
+        ((metadata-sort? sort 'bounded-bytes 2)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'bytes)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((metadata-sort? sort 'bounded-data 3)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((metadata-sort? sort 'bounded-data-list 4)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data-list)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((eq? sort 'composed-data)
+         (and
+          (eq? (sym-value-tag value) 'constant)
+          (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+          (composed-data-expression-safe?
+           declarations name (vector-ref (vector-ref value 1) 1) 'data)))
+        (else
+         (case sort
          ((int)
           (or
            (and (eq? (sym-value-tag value) 'constant)
@@ -1077,7 +1195,7 @@
          ((val)
           (and (eq? (sym-value-tag value) 'dynamic)
                (equal? (vector-ref value 1) (smt-sym name))))
-         (else #f))
+          (else #f))))
        (required-assumptions-present? declaration)
        (for-all expression-totality-safe?
                 (symbolic-declaration-assumptions declaration)))))
@@ -1223,7 +1341,9 @@
     (exists
      (lambda (declaration)
        (and (string=? (symbolic-declaration-name declaration) name)
-            (eq? (symbolic-declaration-sort declaration) sort)))
+            (eq? (declaration-semantic-sort
+                  (symbolic-declaration-sort declaration))
+                 sort)))
      declarations))
 
   (define (ascii-digit? character)

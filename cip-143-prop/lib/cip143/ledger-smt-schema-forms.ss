@@ -1,15 +1,18 @@
 ;;; Structural predicates for the fixture-free WSC Ledger API experiment.
 ;;;
-;;; These predicates constrain an unbounded `DataList` spine without choosing
-;;; its cardinality.  The recursive list predicates are native SMT functions;
-;;; the element predicates describe the same narrow Plutus V3 Ledger envelope
-;;; that the experiment previously constructed slot by slot.
-(library (plutuss smt compiler ledger-wsc-schema-forms)
+;;; The recursive list predicates consume caller-supplied static fuel and
+;;; reject a non-empty tail when it is exhausted. The element predicates
+;;; describe the same narrow Plutus V3 Ledger envelope that the experiment
+;;; previously constructed slot by slot.
+(library (cip143 ledger-smt-schema-forms)
   (export fresh-ledger-wsc-schema-forms)
   (import (chezscheme))
 
   (define private-ledger-wsc-schema-forms
-    '((define-fun ledger_v3_credential_valid ((credential Data)) Bool
+    '((define-fun ledger_v3_bytes_bounded ((bytes Bytes)) Bool
+        (bytes_valid_bounded bytes 64))
+
+      (define-fun ledger_v3_credential_valid ((credential Data)) Bool
         (and
          ((_ is DConstr) credential)
          (or (= (dataConstrTag credential) 0)
@@ -17,6 +20,7 @@
          (let ((fields (dataConstrFields credential)))
            (and ((_ is DCons) fields)
                 ((_ is DB) (dhead fields))
+                (ledger_v3_bytes_bounded (dataBytes (dhead fields)))
                 ((_ is DNil) (dtail fields))))))
 
       (define-fun ledger_v3_credential_tag_valid
@@ -77,6 +81,7 @@
            (and
             ((_ is DCons) fields)
             ((_ is DB) (dhead fields))
+            (ledger_v3_bytes_bounded (dataBytes (dhead fields)))
             (let ((index-fields (dtail fields)))
               (and ((_ is DCons) index-fields)
                    ((_ is DNil) (dtail index-fields))
@@ -93,6 +98,7 @@
             ((_ is DPCons) entries)
             ((_ is DPNil) (dpTail entries))
             ((_ is DB) (dpKey entries))
+            (ledger_v3_bytes_bounded (dataBytes (dpKey entries)))
             ((_ is DI) (dpValue entries))
             (ite
              ada
@@ -111,6 +117,7 @@
            (and
             ((_ is DPCons) entries)
             ((_ is DB) (dpKey entries))
+            (ledger_v3_bytes_bounded (dataBytes (dpKey entries)))
             (= (dataBytes (dpKey entries)) (as seq.empty Bytes))
             (ledger_v3_single_asset_map_valid (dpValue entries) true)
             (let ((asset-entries (dpTail entries)))
@@ -118,6 +125,8 @@
                ((_ is DPCons) asset-entries)
                ((_ is DPNil) (dpTail asset-entries))
                ((_ is DB) (dpKey asset-entries))
+               (ledger_v3_bytes_bounded
+                (dataBytes (dpKey asset-entries)))
                (> (seq.len (dataBytes (dpKey asset-entries))) 0)
                (ledger_v3_single_asset_map_valid
                 (dpValue asset-entries) false)))))))
@@ -131,6 +140,7 @@
            (and
             ((_ is DCons) field0)
             ((_ is DB) (dhead field0))
+            (ledger_v3_bytes_bounded (dataBytes (dhead field0)))
             (let ((field1 (dtail field0)))
               (and
                ((_ is DCons) field1)
@@ -153,10 +163,12 @@
            (and
             ((_ is DCons) field0)
             ((_ is DB) (dhead field0))
+            (ledger_v3_bytes_bounded (dataBytes (dhead field0)))
             (let ((field1 (dtail field0)))
               (and
                ((_ is DCons) field1)
                ((_ is DB) (dhead field1))
+               (ledger_v3_bytes_bounded (dataBytes (dhead field1)))
                (let ((field2 (dtail field1)))
                  (and
                   ((_ is DCons) field2)
@@ -168,6 +180,8 @@
                      (let ((field4 (dtail field3)))
                        (and ((_ is DCons) field4)
                             ((_ is DB) (dhead field4))
+                            (ledger_v3_bytes_bounded
+                             (dataBytes (dhead field4)))
                             ((_ is DNil) (dtail field4))))))))))))))
 
       (define-fun wsc_utxo_datum_valid ((datum Data)) Bool
@@ -226,22 +240,25 @@
                     (dhead resolved-fields) reference_input)))))))
 
       (define-fun-rec ledger_v3_tx_in_info_list_valid
-        ((inputs DataList) (reference_inputs Bool)) Bool
+        ((inputs DataList) (reference_inputs Bool) (remaining Int)) Bool
         (ite ((_ is DNil) inputs)
              true
-             (and ((_ is DCons) inputs)
+             (and (> remaining 0)
+                  ((_ is DCons) inputs)
                   (ledger_v3_tx_in_info_valid
                    (dhead inputs) reference_inputs)
                   (ledger_v3_tx_in_info_list_valid
-                   (dtail inputs) reference_inputs))))
+                   (dtail inputs) reference_inputs (- remaining 1)))))
 
       (define-fun-rec ledger_v3_tx_out_list_valid
-        ((outputs DataList)) Bool
+        ((outputs DataList) (remaining Int)) Bool
         (ite ((_ is DNil) outputs)
              true
-             (and ((_ is DCons) outputs)
+             (and (> remaining 0)
+                  ((_ is DCons) outputs)
                   (ledger_v3_tx_out_valid (dhead outputs) false)
-                  (ledger_v3_tx_out_list_valid (dtail outputs)))))))
+                  (ledger_v3_tx_out_list_valid
+                   (dtail outputs) (- remaining 1)))))))
 
   (define (copy-prelude-datum datum)
     (cond

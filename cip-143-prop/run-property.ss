@@ -20,6 +20,7 @@
         (cip143 predicate)
         (prefix (cip143 symbolic-context) arbitrary:)
         (prefix (cip143 ledger-symbolic-context) ledger:)
+        (prefix (cip143 ledger-smt-query) ledger-smt:)
         (prefix (cip143 bounded-symbolic-context) bounded:))
 
 (z3-command "z3 -T:90 -smt2 -in")
@@ -132,8 +133,8 @@
         ;; A satisfying model is a schema-typed ScriptContext accepted by the
         ;; production validator for which selected output exceeds input plus
         ;; mint. Only the legacy arbitrary query adds explicit collection
-        ;; length bounds. The Ledger-shaped query uses unbounded recursive list
-        ;; declarations with native per-element schema predicates.
+        ;; length bounds. The Ledger-shaped query uses recursive list
+        ;; declarations with independent 20-step SMT schema fuel.
         ;; The legacy fixed-shape witness's three trailing declarations merely
         ;; expose UPLC-computed quantities in Z3's model.
         (values
@@ -324,7 +325,7 @@
       case-name mode token-mode scope fuel maximum-length)
      (when (eq? case-name 'ledger-symbolic-context)
        (printf
-        "effective bounds: inputs unbounded, outputs unbounded, reference inputs unbounded, datum map <= ~a\n"
+        "effective static SMT bounds: inputs <= 20, outputs <= 20, reference inputs <= 20, bytes <= 64, datum map <= ~a\n"
         (min maximum-length 5)))
      (if datum
          (begin
@@ -353,10 +354,12 @@
                "through the maximum (upper bound only; not fixed)\n"))
              ((ledger-symbolic-context)
               (string-append
-               "symbolic inputs: three unbounded Ledger-API-shaped recursive "
+               "symbolic inputs: three statically bounded Ledger-API-shaped recursive "
                "collections + bounded auxiliary Data + token name\n"
                "collection cardinalities: inputs, outputs, and reference "
-               "inputs have no explicit length bound\n"
+               "inputs use independent 20-step SMT schema fuel (not CEK fuel)\n"
+               "validation traversal: static schema/Data/byte fuel only; no "
+               "generic data_valid or dlist_valid assumptions\n"
                "structure boundary: every collection element is checked as "
                "Plutus V3 Ledger Data; each inline datum is WSC global params, "
                "a WSC directory node, or I 42\n"))
@@ -411,49 +414,75 @@
          (unless compiled
            (printf "compile result: rejected/unresolved\n")
            (exit 2))
-         (call-with-values
-          (lambda () (native-definition-stats compiled))
-          (lambda (groups functions)
-            (printf "native UPLC groups/functions: ~a/~a\n" groups functions)))
-         (printf "SMT-LIB bytes: ~a\n"
-                 (string-length (compiled-query-smtlib compiled)))
-         (let* ((script-copy (compiled-query-script-copy compiled))
-                (assertions (smt-script-assertions script-copy))
-                ;; Declaration assumptions precede the single grouped query
-                ;; assertion, so inspect the last assertion in the script.
-                (assertion
-                 (and (pair? assertions) (car (reverse assertions)))))
-           (printf "top-level assertion: ~a~a\n"
-                   (and assertion (smt-expr-tag assertion))
-                   (if (and assertion
-                            (eq? (smt-expr-tag assertion) 'app))
-                       (string-append "/" (vector-ref assertion 1))
-                       ""))
-           (printf "top-level assertion simplifies to false: ~a\n"
-                   (and assertion
-                        (smt-false? (smt-simplify-bool assertion)))))
-         (flush-output-port (current-output-port))
-         (if (memq scope
-                   '(compile-only validator-compile-only
-                                  predicate-compile-only))
-             (printf "solver: skipped (compile-only scope)\n")
-             (let* ((solve-start (real-time))
-                    (result (solve-compiled-query compiled))
-                    (solve-ms (- (real-time) solve-start)))
-               (printf "solver ms: ~a\n" solve-ms)
-               (printf "status: ~a\n" (and result (z3-result-status result)))
-               (when (and result (eq? (z3-result-status result) 'sat))
-                 (let ((model (z3-result-model-output result)))
-                   (for-each (lambda (name) (print-model-value model name))
-                             '("input_qty" "output_qty" "mint_qty"
-                               "observed_input_qty"
-                               "observed_output_qty"
-                               "observed_mint_qty"
-                               "tx_inputs_length"
-                               "tx_reference_inputs_length"
-                               "tx_outputs_length"
-                               "tx_datums_length"
-                               "token_name")))))))))))
+         (let* ((ledger-query-start (real-time))
+                (ledger-query
+                 (and (eq? case-name 'ledger-symbolic-context)
+                      (ledger-smt:make-ledger-smt-query
+                       compiled declarations)))
+                (ledger-query-ms (- (real-time) ledger-query-start))
+                (script-copy
+                 (if ledger-query
+                     (ledger-smt:ledger-smt-query-script ledger-query)
+                     (compiled-query-script-copy compiled)))
+                (smtlib
+                 (if ledger-query
+                     (ledger-smt:ledger-smt-query-smtlib ledger-query)
+                     (compiled-query-smtlib compiled))))
+           (when ledger-query
+             (printf "CIP-143 SMT extension ms: ~a\n" ledger-query-ms))
+           (call-with-values
+            (lambda () (native-definition-stats compiled))
+            (lambda (groups functions)
+              (printf "native UPLC groups/functions: ~a/~a\n"
+                      groups functions)))
+           (printf "SMT-LIB bytes: ~a\n" (string-length smtlib))
+           (let* ((assertions (smt-script-assertions script-copy))
+                  ;; Declaration assumptions precede the single grouped query
+                  ;; assertion, so inspect the last assertion in the script.
+                  (assertion
+                   (and (pair? assertions) (car (reverse assertions)))))
+             (printf "top-level assertion: ~a~a\n"
+                     (and assertion (smt-expr-tag assertion))
+                     (if (and assertion
+                              (eq? (smt-expr-tag assertion) 'app))
+                         (string-append "/" (vector-ref assertion 1))
+                         ""))
+             (printf "top-level assertion simplifies to false: ~a\n"
+                     (and assertion
+                          (smt-false? (smt-simplify-bool assertion)))))
+           (flush-output-port (current-output-port))
+           (if (memq scope
+                     '(compile-only validator-compile-only
+                                    predicate-compile-only))
+               (printf "solver: skipped (compile-only scope)\n")
+               (let* ((solve-start (real-time))
+                      (result
+                       (if ledger-query
+                           (ledger-smt:ledger-smt-query-solve ledger-query)
+                           (solve-compiled-query compiled)))
+                      (solve-ms (- (real-time) solve-start))
+                      (status
+                       (and result
+                            (if ledger-query
+                                (ledger-smt:ledger-smt-result-status result)
+                                (z3-result-status result)))))
+                 (printf "solver ms: ~a\n" solve-ms)
+                 (printf "status: ~a\n" status)
+                 (when (eq? status 'sat)
+                   (let ((model
+                          (if ledger-query
+                              (ledger-smt:ledger-smt-result-model-output result)
+                              (z3-result-model-output result))))
+                     (for-each (lambda (name) (print-model-value model name))
+                               '("input_qty" "output_qty" "mint_qty"
+                                 "observed_input_qty"
+                                 "observed_output_qty"
+                                 "observed_mint_qty"
+                                 "tx_inputs_length"
+                                 "tx_reference_inputs_length"
+                                 "tx_outputs_length"
+                                 "tx_datums_length"
+                                 "token_name"))))))))))))
 
 (let* ((arguments (cdr (command-line)))
        (case-name

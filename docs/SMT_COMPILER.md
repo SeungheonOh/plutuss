@@ -849,13 +849,6 @@ does not add an induction principle, so a poor recursion guard or a query that
 needs induction can still be slow or return `unknown`; see the
 [Z3 recursive-functions guide](https://microsoft.github.io/z3guide/docs/logic/Recursive%20Functions/).
 
-The companion
-[`cip-143-prop` experiment](../cip-143-prop/README.md) records the more useful
-measurement: the compiler processes the pinned production programmable-token
-withdrawal UPLC together with recursive asset-quantity scans, and compares the
-native path with an experiment-only bounded fallback. Treat those timings as a
-checkout-specific feasibility result, not a portable performance guarantee.
-
 ## Optimizations
 
 The compiler optimizes both formula generation and the SMT-LIB presented to

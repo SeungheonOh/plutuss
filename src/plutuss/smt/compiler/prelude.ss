@@ -28,7 +28,6 @@
       string-validation
       data-validation
       data-bounds
-      ledger-wsc-schema
       integer-division-body
       bytes-ordering
       list
@@ -72,19 +71,11 @@
        G1 G2 MlResult g1_default g2_default ml_default
        datatype-declaration)
       (integer-division-support same_sign abs_int)
-      (bytes-validation bytes_valid_at bytes_valid)
+      (bytes-validation
+       bytes_valid_at bytes_valid bytes_valid_bounded_at bytes_valid_bounded)
       (string-validation unicode_scalar ustring_valid_at ustring_valid)
       (data-validation data-validation-group)
       (data-bounds data-bounds-group)
-      (ledger-wsc-schema
-       ledger_v3_credential_valid ledger_v3_credential_tag_valid
-       ledger_v3_staking_hash_pubkey_valid ledger_v3_address_valid
-       ledger_v3_tx_out_ref_valid ledger_v3_single_asset_map_valid
-       ledger_v3_value_valid wsc_global_params_datum_valid
-       wsc_directory_node_datum_valid wsc_utxo_datum_valid
-       ledger_v3_output_datum_valid ledger_v3_tx_out_valid
-       ledger_v3_tx_in_info_valid ledger_v3_tx_in_info_list_valid
-       ledger_v3_tx_out_list_valid)
       (integer-division-body uplc_tdiv uplc_tmod uplc_div uplc_mod)
       (bytes-ordering bytes_lt_at bytes_lt bytes_le)
       (value
@@ -223,8 +214,13 @@
     (copy-prelude-datum private-compiler-core-prelude-forms))
   (define (fresh-core-prelude-commands)
     (map smt-form (fresh-core-prelude-forms)))
+  (define (private-ordered-prelude-forms)
+    (fold-left
+     (lambda (forms section)
+       (append forms (private-prelude-section-forms section)))
+     '() private-compiler-prelude-section-order))
   (define (fresh-full-prelude-forms)
-    (copy-prelude-datum private-compiler-prelude-forms))
+    (copy-prelude-datum (private-ordered-prelude-forms)))
   (define (fresh-full-prelude-commands)
     (map smt-form (fresh-full-prelude-forms)))
 
@@ -240,7 +236,8 @@
   ;;; ---- Demand analysis -------------------------------------------------
 
   (define bytes-validation-names
-    '("bytes_valid_at" "bytes_valid"))
+    '("bytes_valid_at" "bytes_valid"
+      "bytes_valid_bounded_at" "bytes_valid_bounded"))
 
   (define string-validation-names
     '("unicode_scalar" "ustring_valid_at" "ustring_valid"))
@@ -251,16 +248,6 @@
 
   (define data-bounds-names
     '("data_bounded" "dlist_bounded" "dplist_bounded"))
-
-  (define ledger-wsc-schema-names
-    '("ledger_v3_credential_valid" "ledger_v3_credential_tag_valid"
-      "ledger_v3_staking_hash_pubkey_valid" "ledger_v3_address_valid"
-      "ledger_v3_tx_out_ref_valid" "ledger_v3_single_asset_map_valid"
-      "ledger_v3_value_valid" "wsc_global_params_datum_valid"
-      "wsc_directory_node_datum_valid" "wsc_utxo_datum_valid"
-      "ledger_v3_output_datum_valid" "ledger_v3_tx_out_valid"
-      "ledger_v3_tx_in_info_valid" "ledger_v3_tx_in_info_list_valid"
-      "ledger_v3_tx_out_list_valid"))
 
   (define integer-division-names
     '("same_sign" "abs_int" "uplc_tdiv" "uplc_tmod" "uplc_div"
@@ -343,7 +330,7 @@
 
   (define all-needs
     '(bytes-core string-core full-core bytes-validation string-validation
-      data-validation data-bounds ledger-wsc-schema
+      data-validation data-bounds
       integer-division bytes-ordering list utf8
       value advanced-bytes exp-mod native-recursion))
 
@@ -382,9 +369,7 @@
       '(bytes-core string-core full-core bytes-validation
         string-validation data-validation))
      ((string-member? name data-bounds-names)
-      '(full-core data-bounds))
-     ((string-member? name ledger-wsc-schema-names)
-      '(bytes-core full-core ledger-wsc-schema))
+      '(bytes-core full-core bytes-validation data-bounds))
      ((string-member? name integer-division-names)
       '(integer-division))
      ((string-member? name bytes-ordering-names)
@@ -461,7 +446,6 @@
       ((string-validation) (memq 'string-validation needs))
       ((data-validation) (memq 'data-validation needs))
       ((data-bounds) (memq 'data-bounds needs))
-      ((ledger-wsc-schema) (memq 'ledger-wsc-schema needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
       ((value) (memq 'value needs))
       ((list) (memq 'list needs))

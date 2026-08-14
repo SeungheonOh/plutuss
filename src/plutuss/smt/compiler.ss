@@ -15,6 +15,8 @@
    ;; symbolic declarations
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
    symbolic-data symbolic-data-shaped symbolic-data-list
+   symbolic-bounded-bytes symbolic-bounded-data symbolic-bounded-data-list
+   symbolic-data-composed
    symbolic-data-pair-list
    symbolic-value symbolic-constructor-tag
    symbolic-declaration? symbolic-declaration-name symbolic-declaration-sort
