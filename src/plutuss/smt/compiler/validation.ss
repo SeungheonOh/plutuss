@@ -597,6 +597,21 @@
       ("data_bounded" (data int int) bool)
       ("dlist_bounded" (data-list int int int) bool)
       ("dplist_bounded" (data-pair-list int int int) bool)
+      ("ledger_v3_credential_valid" (data) bool)
+      ("ledger_v3_credential_tag_valid" (data int) bool)
+      ("ledger_v3_staking_hash_pubkey_valid" (data) bool)
+      ("ledger_v3_address_valid" (data bool) bool)
+      ("ledger_v3_tx_out_ref_valid" (data) bool)
+      ("ledger_v3_single_asset_map_valid" (data bool) bool)
+      ("ledger_v3_value_valid" (data) bool)
+      ("wsc_global_params_datum_valid" (data) bool)
+      ("wsc_directory_node_datum_valid" (data) bool)
+      ("wsc_utxo_datum_valid" (data) bool)
+      ("ledger_v3_output_datum_valid" (data) bool)
+      ("ledger_v3_tx_out_valid" (data bool) bool)
+      ("ledger_v3_tx_in_info_valid" (data bool) bool)
+      ("ledger_v3_tx_in_info_list_valid" (data-list bool) bool)
+      ("ledger_v3_tx_out_list_valid" (data-list) bool)
       ("VInt" (int) val) ("VBytes" (bytes) val)
       ("VString" (string) val) ("VBool" (bool) val)
       ("VUnit" () val) ("VList" (val-list) val)
@@ -892,6 +907,14 @@
       "dplist_valid" "val_valid" "vlist_valid" "const_val_valid"
       "const_vlist_valid" "data_bounded" "dlist_bounded"
       "dplist_bounded"
+      "ledger_v3_credential_valid" "ledger_v3_credential_tag_valid"
+      "ledger_v3_staking_hash_pubkey_valid" "ledger_v3_address_valid"
+      "ledger_v3_tx_out_ref_valid" "ledger_v3_single_asset_map_valid"
+      "ledger_v3_value_valid" "wsc_global_params_datum_valid"
+      "wsc_directory_node_datum_valid" "wsc_utxo_datum_valid"
+      "ledger_v3_output_datum_valid" "ledger_v3_tx_out_valid"
+      "ledger_v3_tx_in_info_valid" "ledger_v3_tx_in_info_list_valid"
+      "ledger_v3_tx_out_list_valid"
       "value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
       "value_data_valid" "value_token_union_defined"
       "value_outer_union_defined" "value_token_union"

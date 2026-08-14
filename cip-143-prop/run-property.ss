@@ -131,9 +131,9 @@
              (first-observation-index (+ (length context-declarations) 1)))
         ;; A satisfying model is a schema-typed ScriptContext accepted by the
         ;; production validator for which selected output exceeds input plus
-        ;; mint. In the arbitrary query, four explicit length variables are
-        ;; equal to the recursive collection lengths and range from zero to
-        ;; MAXIMUM-LENGTH; neither cardinality nor element values are fixed.
+        ;; mint. Only the legacy arbitrary query adds explicit collection
+        ;; length bounds. The Ledger-shaped query uses unbounded recursive list
+        ;; declarations with native per-element schema predicates.
         ;; The legacy fixed-shape witness's three trailing declarations merely
         ;; expose UPLC-computed quantities in Z3's model.
         (values
@@ -158,12 +158,6 @@
                 (smt-parameter (+ first-observation-index 2))))
          (cond
           (arbitrary? maximum-length)
-          (ledger?
-           (let ((limits
-                  (ledger:ledger-symbolic-collection-limits maximum-length)))
-             (list (list-ref limits 0)
-                   (list-ref limits 1)
-                   (list-ref limits 2))))
           (else #f))))
       (let* ((datum (read-cbor-hex-data (fixture-path case-name)))
          (paths
@@ -326,15 +320,12 @@
    (lambda (datum paths declarations context-template token-name observations
                   collection-limit)
      (printf
-      "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nrequested collection ceiling: ~a\n"
+      "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nMAX_LENGTH argument: ~a\n"
       case-name mode token-mode scope fuel maximum-length)
      (when (eq? case-name 'ledger-symbolic-context)
-       (let ((limits
-              (ledger:ledger-symbolic-collection-limits maximum-length)))
-         (printf
-          "effective collection bounds: inputs <= ~a, outputs <= ~a, reference inputs <= ~a, datums <= ~a\n"
-          (list-ref limits 0) (list-ref limits 1)
-          (list-ref limits 2) (list-ref limits 3))))
+       (printf
+        "effective bounds: inputs unbounded, outputs unbounded, reference inputs unbounded, datum map <= ~a\n"
+        (min maximum-length 5)))
      (if datum
          (begin
            (printf "fixture CBOR bytes: ~a\n"
@@ -362,25 +353,25 @@
                "through the maximum (upper bound only; not fixed)\n"))
              ((ledger-symbolic-context)
               (string-append
-               "symbolic inputs: Ledger-API-shaped collection elements + "
-               "four symbolic lengths + bounded arbitrary Data + token name\n"
-               "collection cardinalities: independently chosen from 0 "
-               "through their effective caps (upper bounds only; not fixed)\n"
-               "structure boundary: Plutus ledger types are constructed; "
-               "datum payloads remain arbitrary Data with depth <= 2 and "
-               "each internal list/map length <= 5\n"))
+               "symbolic inputs: three unbounded Ledger-API-shaped recursive "
+               "collections + bounded auxiliary Data + token name\n"
+               "collection cardinalities: inputs, outputs, and reference "
+               "inputs have no explicit length bound\n"
+               "structure boundary: every collection element is checked as "
+               "Plutus V3 Ledger Data; each inline datum is WSC global params, "
+               "a WSC directory node, or I 42\n"))
              (else
               "symbolic inputs: 67 fixed-shape leaves + context shell + token name\n"))
            (case scope
              ((combined compile-only)
               (string-append
-               "query meaning: validator succeeds AND bounded loose validity "
+               "query meaning: validator succeeds AND loose validity "
                "AND output UTxO quantity > input UTxO quantity\n"))
              ((validator-only validator-compile-only)
               "query meaning: validator succeeds\n")
              ((predicate-only predicate-compile-only)
               (string-append
-               "query meaning: bounded loose validity AND output UTxO "
+               "query meaning: loose validity AND output UTxO "
                "quantity > input UTxO quantity\n"))
              (else "")))))
      (flush-output-port (current-output-port))

@@ -217,16 +217,32 @@
               (uplc-list-length outputs)
               (uplc-list-length reference-inputs))))
 
+  (define (collection-bound-constraints context collection-limits)
+    (if collection-limits
+        (call-with-values
+         (lambda () (script-context-list-counts context))
+         (lambda (input-count output-count reference-input-count)
+           (list
+            (int-less-equal?
+             input-count (int-term (car collection-limits)))
+            (int-less-equal?
+             output-count (int-term (cadr collection-limits)))
+            (int-less-equal?
+             reference-input-count (int-term (caddr collection-limits))))))
+        '()))
+
+  (define (normalize-collection-limits collection-limits)
+    (cond
+     ((not collection-limits) #f)
+     ((list? collection-limits) collection-limits)
+     (else
+      (list collection-limits collection-limits collection-limits))))
+
   (define (programmable-token-violation-predicate* context token-name
                                                     observations
                                                     collection-limits)
-    (let* ((tx-info (data-field context 0))
-           (inputs (builtin1 'unListData (data-field tx-info 0)))
-           (reference-inputs (builtin1 'unListData (data-field tx-info 1)))
-           (outputs (builtin1 'unListData (data-field tx-info 2)))
-           (input-count (uplc-list-length inputs))
-           (output-count (uplc-list-length outputs))
-           (reference-input-count (uplc-list-length reference-inputs)))
+    (let ((collection-constraints
+           (collection-bound-constraints context collection-limits)))
       (call-with-values
        (lambda () (programmable-token-quantities context token-name))
        (lambda (programmable-input-quantity
@@ -263,13 +279,8 @@
                     (int-less-equal? mint-quantity (int-term 20))
                     (int-less-equal? (int-term 0) output-quantity)
                     (int-less-equal? output-quantity (int-term 40))
-                    (int-less-equal? input-count
-                                     (int-term (car collection-limits)))
-                    (int-less-equal? output-count
-                                     (int-term (cadr collection-limits)))
-                    (int-less-equal? reference-input-count
-                                     (int-term (caddr collection-limits)))
                     violation)
+                   collection-constraints
                    (if observations
                        (list
                         (int-equal? input-quantity (car observations))
@@ -277,12 +288,12 @@
                         (int-equal? mint-quantity (caddr observations)))
                        '())
                    (list conservation)))))
-           ;; This is intentionally a loose, bounded validity domain.  The
-           ;; context skeleton supplies ledger-shaped owners, proofs,
-           ;; withdrawals and reference inputs.  The `*-count` expressions
-           ;; only bound traversal size; every balance expression below is the
-           ;; amount returned by lookupCoin for the linked-list policy and
-           ;; TOKEN-NAME.
+           ;; This is intentionally a loose validity domain. The context
+           ;; skeleton supplies ledger-shaped owners, proofs, withdrawals and
+           ;; reference inputs. Optional collection bounds are retained only
+           ;; for the legacy arbitrary-context experiment; the Ledger-shaped
+           ;; query supplies none. Every balance expression is the amount
+           ;; returned by lookupCoin for the linked-list policy and TOKEN-NAME.
            (bind-term
             input-name programmable-input-quantity
             (bind-term
@@ -294,13 +305,11 @@
     (case-lambda
      ((context token-name)
       (programmable-token-violation-predicate*
-       context token-name #f '(2 2 3)))
+       context token-name #f #f))
      ((context token-name collection-limits)
       (programmable-token-violation-predicate*
        context token-name #f
-       (if (list? collection-limits)
-           collection-limits
-           (list collection-limits collection-limits collection-limits))))))
+       (normalize-collection-limits collection-limits)))))
 
   ;; Diagnostic form used by the fixture-free runner. The extra integers do
   ;; not restrict the query: they are existential model aliases for the three
@@ -311,13 +320,11 @@
       (programmable-token-violation-predicate*
        context token-name
        (list input-quantity output-quantity mint-quantity)
-       '(2 2 3)))
+       #f))
      ((context token-name input-quantity output-quantity mint-quantity
                collection-limits)
       (programmable-token-violation-predicate*
        context token-name
        (list input-quantity output-quantity mint-quantity)
-       (if (list? collection-limits)
-           collection-limits
-           (list collection-limits collection-limits collection-limits))))))
+       (normalize-collection-limits collection-limits)))))
 )

@@ -44,9 +44,10 @@ ScriptContext.redeemer
 
 It then calls the CIP-153 `lookupCoin` builtin for a symbolic token name in
 every input and output `Value`, recursively sums those quantities, and looks up
-the mint quantity under the same `(currency symbol, token name)`. Input,
-output, and reference-input list lengths only bound traversal; they are never
-used as token amounts.
+the mint quantity under the same `(currency symbol, token name)`. Collection
+lengths are never used as token amounts. In `ledger-symbolic-context`, the
+three transaction collections have no explicit cardinality constraint; their
+observable traversal remains limited by the compiler's CEK-fuel semantics.
 
 The satisfiability query is the negation of the requested relation:
 
@@ -55,17 +56,12 @@ production withdrawal validator succeeds
 and 0 < input_qty <= 20
 and 0 <= mint_qty <= 20
 and 0 <= output_qty <= 40
-and 0 <= inputs_length <= MAX_LENGTH
-and 0 <= outputs_length <= MAX_LENGTH
-and 0 <= reference_inputs_length <= MAX_LENGTH
-and 0 <= datums_length <= MAX_LENGTH
 and input_qty + mint_qty = output_qty
 and output_qty > input_qty
 ```
 
-`MAX_LENGTH` defaults to 20. These are upper bounds only: Z3 chooses each
-actual length independently anywhere in the range, including zero, and every
-collection element remains arbitrary `Data`.
+The legacy `symbolic-context` mode adds explicit `MAX_LENGTH` constraints. The
+Ledger-shaped mode does not add them for inputs, outputs, or reference inputs.
 
 The combined UPLC term uses an equivalent lazy counterexample ordering:
 if the violation is true, run the real validator and return true only when it
@@ -74,7 +70,7 @@ this has exactly the same satisfying assignments as evaluating the validator
 first and then the violation. It lets the compiler discard the validator's
 decoder paths when the negative predicate is already contradictory.
 
-## Fixture-free universal query
+## Legacy arbitrary fixture-free query
 
 `symbolic-context` does not read either CBOR fixture. It constructs only the
 type-mandated outer Plutus V3
@@ -112,13 +108,13 @@ exists context, token_name.
         > selected_input_quantity
 ```
 
-Consequently, `unsat` proves the requested implication over this bounded loose
+Consequently, `unsat` proves the requested implication over the selected loose
 validity domain; `sat` refutes it and provides a candidate model. This is an
 existential counterexample query rather than an explicit SMT `forall`, which is
 logically equivalent and generally easier for Z3.
 
-The loose validity predicate currently covers recursive-list bounds and
-conservation of the selected programmable asset. It does not yet encode the
+The loose validity predicate covers conservation of the selected programmable
+asset and, only in legacy mode, explicit recursive-list bounds. It does not encode the
 complete Cardano ledger transition rules or conservation of every other asset.
 Malformed inner values remain possible SMT inputs, but cannot witness the
 query unless the real production validator successfully decodes and accepts
@@ -132,63 +128,57 @@ this schema is below that frontier (the largest fixed shell here is the
 
 ### Ledger-shaped variable-cardinality diagnostic
 
-`ledger-symbolic-context` enforces the Plutus Ledger API envelope by
-construction while leaving datum payloads arbitrary. Inputs and reference
-inputs are `TxInInfo`; their resolved values and every output are `TxOut`
-values with correctly encoded `TxOutRef`, `Address`, `Credential`, `Value`,
-`OutputDatum`, and optional reference-script fields. TxOut values contain the
-mandatory leading Ada entry followed by a symbolic non-Ada asset; mint values
-contain the symbolic non-Ada entry without Ada. `TxInfo` also uses correctly
-encoded withdrawals, signatories, validity interval, datum-map entries,
-transaction ID, governance empties, and optional treasury fields.
+`ledger-symbolic-context` declares inputs, reference inputs, and outputs as
+three recursive SMT `DataList` values with no length aliases or numeric length
+assertions. Native SMT predicates recursively constrain every element to the
+same transfer-relevant Plutus V3 envelope used by the earlier fixed-prefix
+experiment: `TxInInfo`, resolved `TxOut`, `TxOutRef`, `Address`, `Credential`,
+`Value`, inline `OutputDatum`, and no reference script. TxOut values contain a
+leading Ada entry followed by one symbolic non-Ada asset; mint contains one
+symbolic non-Ada entry without Ada.
 
-The input, reference-input, output, and datum-map cardinalities are four
-independent SMT integers. Each collection is an actual prefix list/map whose
-length is selected from zero through five; no collection is required to have
-five elements. The command-line `MAX_LENGTH` remains an optional lower ceiling
-for diagnostics (for example, `2` lowers all four caps to two). Currency
-symbols, token names, quantities, hashes, indexes, credentials, inline datum
-payloads, and the queried token name remain symbolic.
-
-Every opaque datum payload is arbitrary `Data`, including ordinary input and
-output inline datums, reference-input inline datums, datum-map values, and the
-elements of the four `TransferAct` proof lists. These values are not forced to
-decode as `ProgrammableLogicGlobalParams`, `DirectorySetNode`, integer proofs,
-or `MintProof`; the production UPLC performs those checks. Their only recursive
-restrictions are:
+Each UTxO inline-datum payload starts as symbolic SMT `Data`, but its domain is
+constrained entirely in SMT to this union:
 
 ```text
-maximum nested Data container depth = 2
-maximum length of each datum-internal List or Map = 5
+ProgrammableLogicGlobalParams
+  = List [Bytes, Credential, Credential, Credential]
+
+DirectorySetNode
+  = List [Bytes, Bytes, Credential, Credential, Bytes]
+
+UnrelatedDatum
+  = I 42
 ```
 
-List spine cells do not consume `Data` depth. Consequently both real WSC datum
-layouts remain representable: `ProgrammableLogicGlobalParams` has four fields
-and `DirectorySetNode` has five. Transaction-level inputs, outputs, reference
-inputs, and datum-map cardinalities have their separate five-element cap; the
-datum-internal width-five rule is enforced independently.
+This shape enforcement is not implemented as a UPLC context builder or UPLC
+pre-checker. The production UPLC receives the symbolic context directly and
+performs its normal decoding. The extra recursive functions belong to the SMT
+prelude and therefore do not alter the UPLC program being analyzed.
+
+The auxiliary transaction datum map and the four `TransferAct` proof lists
+remain bounded arbitrary `Data` with nested-container depth two and internal
+list/map width five. In this mode, `MAX_LENGTH` affects only the auxiliary datum
+map (capped at five); it does not bound inputs, outputs, or reference inputs.
 
 This mode uses the transfer-relevant Ledger constructor variants rather than
 enumerating every constructor of every Ledger sum type, so it remains a
 diagnostic subdomain and cannot establish a universal `unsat` result by itself.
-It tests whether finite generic `Data` alone gives Z3 enough information to
-synthesize the WSC decoder path.
-
-The depth/width experiment isolates constructor synthesis through the WSC
-reference datum/proof chain as the remaining solver bottleneck: finite depth
-and width limit model size but do not tell Z3 which constructors the production
-decoder must select. With CEK fuel 250 and Z3's 90-second limit, the current
-depth-two/five-element configuration produced these results:
+It tests the production validator over unbounded transaction-list cardinality
+while excluding unrelated malformed Ledger envelopes. A full compile at CEK
+fuel 250 currently produces:
 
 ```text
-predicate only:  494,096 bytes SMT-LIB; Z3 timed out after 90.09 s
-full validator:  60.01 s compile; 82,227,497 bytes SMT-LIB;
-                 Z3 timed out after 90.55 s; 3.27 GB peak RSS
+recognized UPLC recursion points: 8
+native recursive UPLC functions: 16
+compile time: 54.44 s
+SMT-LIB: 79,998,641 bytes
+Z3: timed out after 90.56 s without sat/unsat
+peak process RSS: approximately 3.68 GiB
 ```
 
-Thus these smaller bounds still produce neither `sat` nor `unsat`. The known
-positive-mint fixture remains a fast `sat` regression, so this is a solver
-tractability result, not evidence that the negative space is empty.
+The schema change therefore compiles and removes the explicit collection caps,
+but it does not yet make the complete negative-space query tractable for Z3.
 
 ### Legacy fixed-shape diagnostic
 
@@ -257,8 +247,10 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss positive-mint bounded
 ```
 
-The fifth argument overrides the CEK fuel (the default is `100000`). The sixth
-sets the inclusive collection-length upper bound (the default is `20`):
+The fifth argument overrides the CEK fuel (the default is `100000`). In legacy
+`symbolic-context`, the sixth sets the inclusive collection-length upper bound.
+In `ledger-symbolic-context`, it only lowers the auxiliary datum-map cap; the
+three transaction lists remain unbounded:
 
 ```sh
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
@@ -283,8 +275,9 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib chez --script cip-143-prop/predicate-smok
 
 The pinned production artifact contains four direct Plutarch `pfix` shapes.
 Nested discovery turns them into six native bindings, including the helper
-scans inside an outer fixed point. The property adds its own UPLC recursive
-input/output/count scans, all discovered automatically.
+scans inside an outer fixed point. The property adds its own recursive
+input/output quantity scans, all discovered automatically. It emits no
+input/output/reference-input length scans in the Ledger-shaped mode.
 
 Native lowering emits each selected recursive body once with
 `define-funs-rec`. It still preserves Plutuss's public finite CEK-fuel contract:
