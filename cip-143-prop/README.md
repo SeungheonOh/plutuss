@@ -4,6 +4,10 @@ This directory exercises the production `programmableLogicGlobal` UPLC from
 `input-output-hk/wsc-poc` through Plutuss's SMT compiler. It is a feasibility
 experiment, not a full CIP-143 proof or a replacement for ledger validation.
 
+See [FUEL-AND-COVERAGE.md](FUEL-AND-COVERAGE.md) for the precise meaning of
+CEK fuel, native recursive definitions, timeout outcomes, and the additional
+coverage query required before treating a bounded `unsat` as a complete proof.
+
 ## Pinned input
 
 - Repository: <https://github.com/input-output-hk/wsc-poc>
@@ -164,11 +168,13 @@ the UPLC program being analyzed.
 
 The auxiliary transaction datum map and the four `TransferAct` proof lists
 remain bounded arbitrary `Data` with nested-container depth two and internal
-list/map width five. Every symbolic byte string is checked by a separate
-64-step validator. These static bounds are literal SMT arguments and never
+list/map width five. Their static bounds are literal SMT arguments and never
 derive from CEK fuel. In this mode, `MAX_LENGTH` affects only the auxiliary
 datum map (capped at five); the transaction-list ceiling is the fixed SMT value
-20.
+20. The broad diagnostic disables recursive byte-element guards after checked
+compilation because they dominate Z3 preprocessing. This over-approximates the
+ByteString domain: `unsat` remains sound, while `sat` requires byte-range
+checking or replay.
 
 The compiler checks the inputs as generic bounded declarations and validates
 the constructed outer `ScriptContext` compositionally. After compilation, the
@@ -244,11 +250,19 @@ These fixture cases are retained as fast regressions. They are not used by the
 
 ## Running
 
-Run the property compiler from the Plutuss repository root. The first three
+Run the property compiler from the Plutuss repository root. The first five
 commands need the production script artifact but do not read a context
 fixture; only the later regression commands require generated fixtures.
 
 ```sh
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  ledger-shape-partition native symbolic-token validator-only 250 5
+
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  ledger-shape-partition native symbolic-token combined 250 5
+
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss \
   symbolic-context native symbolic-token combined 250 20
@@ -292,7 +306,13 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 Fuel is semantic scope, not merely a performance setting. A result at a lower
 fuel proves only the fuel-bounded query. The `scope` argument may be
 `combined`, `validator-only`, or `predicate-only` for bottleneck isolation;
-their `*-compile-only` variants stop before invoking Z3.
+their `*-compile-only` variants stop before invoking Z3. The runnable
+`ledger-shape-partition` case is fixture-free but covers one exact 1/2/2
+constructor/cardinality partition. `ledger-shape-upper-bound` keeps the same
+constructor family with three independent lengths from zero through 20 in one
+formula; its full validator query currently times out. Detailed measurements
+and the coverage obligations are in
+[FUEL-AND-COVERAGE.md](FUEL-AND-COVERAGE.md).
 
 Focused smoke commands:
 
@@ -354,13 +374,19 @@ points to 25 native functions, but its non-recursive symbolic decoder produced
 120-second cap during Z3 solving at about 4.37 GB RSS. That timeout does not
 affect the concrete counterexample or make the universal property plausible.
 
-Earlier Ledger-shape experiments retained generic recursive validity guards and
-also timed out. The current static-domain run removes those guards and reduces
-the predicate to 347,610 bytes, but that predicate still needed 142.108 seconds
-to find a loose `sat` model. The complete production-validator query remained
-unresolved after 90.536 seconds. This isolates the remaining solver barrier to
-the recursive proof/reference-input/asset lookup relation and the production
-validator, rather than unbounded input-schema validation.
+The current broad Ledger-domain predicate is 347,715 bytes and finds `sat` in
+about 0.31 seconds of solver time after dropping byte guards and requesting only selected
+witness values. The production validator itself remains the barrier: its
+constraint-based acceptance query is 82.1 MB and timed out after 90 seconds
+even when the three schema recursion bounds were reduced to 1/2/2.
+
+The fixture-free `ledger-shape-partition` benchmark makes the outer WSC/Ledger
+constructor family compiler-visible while keeping scalar leaves symbolic and
+checking byte ranges. Production-validator acceptance is `sat` in 576 ms of
+solver time. The combined validator/property query is 478,080 bytes and is
+`sat` in 1.505 seconds, with one model choosing input 10, mint 18, and output
+28. This is a fast counterexample/acceptance benchmark, not coverage of every
+cardinality through 20.
 
 For comparison, the ground no-mint context (input 4, mint 0, output 4) returned
 `unsat` in 28 ms of solver time.

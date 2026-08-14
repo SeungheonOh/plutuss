@@ -187,25 +187,21 @@
     (and (> fuel 0) (pair? constant)
          (typed-value-valid-core? (- fuel 1) (car constant) (cdr constant))))
 
-  ;; A raw Plutuss constant carries a BuiltinType and value but not its input
-  ;; provenance.  Moist's text parser specializes exactly `(list data)` to
-  ;; ConstDataList and `(pair data data)` to PairData; Moist's Flat decoder
-  ;; produces ConstList and Pair for the same type/value shapes.  Other
-  ;; compound nodes are unambiguous only when all nested types are.
+  ;; A raw Plutuss constant carries both its BuiltinType and value.  That type
+  ;; determines all specialized runtime containers, including `(list data)`
+  ;; and `(pair data data)`, independently of whether the source was text or
+  ;; Flat.  Keep the recursive predicate as a compatibility boundary check.
   (define (source-type-origin-unambiguous-core? fuel type)
     (and
      (> fuel 0)
      (cond
       ((memq type '(integer bytestring string unit bool data g1 g2 ml)) #t)
       ((and (list? type) (= (length type) 2) (eq? (car type) 'list))
-       (and (not (eq? (cadr type) 'data))
-            (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))))
+       (source-type-origin-unambiguous-core? (- fuel 1) (cadr type)))
       ((and (list? type) (= (length type) 2) (eq? (car type) 'array))
        (source-type-origin-unambiguous-core? (- fuel 1) (cadr type)))
       ((and (list? type) (= (length type) 3) (eq? (car type) 'pair))
-       (and (not (and (eq? (cadr type) 'data)
-                      (eq? (caddr type) 'data)))
-            (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))
+       (and (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))
             (source-type-origin-unambiguous-core? (- fuel 1) (caddr type))))
       (else #f))))
 
@@ -281,9 +277,9 @@
          #t))
 
   ;; Checked compiler terms use exact Const IR.  For compatibility, raw
-  ;; `(BuiltinType . value)` leaves and recursively unambiguous compounds are
-  ;; also accepted.  Ambiguous raw lists/pairs fail closed; callers must first
-  ;; select the text/DSL or Flat normalization boundary.
+  ;; `(BuiltinType . value)` leaves and recursively valid compounds are also
+  ;; accepted.  Text/DSL and Flat normalization preserve identical constant
+  ;; semantics.
   (define (compiler-constant-valid-core? fuel constant)
     (or (exact-constant-valid-core? fuel constant)
         (constant-origin-unambiguous-core? fuel constant)))

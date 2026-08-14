@@ -219,6 +219,47 @@
       (walk body 0)
       (list-sort < captures)))
 
+  ;; A captured value that is applied (or forced) cannot be represented by the
+  ;; first-order SMT Val datatype.  Such a generic higher-order fixed point is
+  ;; left for bounded evaluation.  Discovery may still encounter a statically
+  ;; specialized copy at a call site, where lambda alias inlining removes the
+  ;; function-valued capture and leaves only first-order free variables.
+  (define (capture-used-higher-order? body user-arity position)
+    (define found? #f)
+    (define (target? term nested)
+      (and (node? term 'var 2)
+           (= (vector-ref term 1)
+              (+ user-arity 1 position nested))))
+    (define (walk term nested function-position?)
+      (unless found?
+        (case (vector-ref term 0)
+          ((var)
+           (when (and function-position? (target? term nested))
+             (set! found? #t)))
+          ((lam) (walk (vector-ref term 2) (+ nested 1) #f))
+          ((delay) (walk (vector-ref term 1) nested #f))
+          ((force) (walk (vector-ref term 1) nested #t))
+          ((app)
+           (walk (vector-ref term 1) nested #t)
+           (walk (vector-ref term 2) nested #f))
+          ((constr)
+           (for-each (lambda (field) (walk field nested #f))
+                     (vector-ref term 2)))
+          ((case)
+           (walk (vector-ref term 1) nested #f)
+           (for-each (lambda (alternative)
+                       (walk alternative nested #f))
+                     (vector-ref term 2)))
+          (else (void)))))
+    (walk body 0 #f)
+    found?)
+
+  (define (captures-first-order? body user-arity captures)
+    (not (exists
+          (lambda (position)
+            (capture-used-higher-order? body user-arity position))
+          captures)))
+
   (define (capture-argument-index captures user-arity position)
     (let loop ((remaining captures) (index 1))
       (cond
@@ -324,49 +365,112 @@
                (else #f))))))
     (walk body 0 #f))
 
-  ;; Some Plutarch fixpoint bodies close over already-forced builtin values
-  ;; (notably headList/tailList).  Those are higher-order UPLC values and
-  ;; cannot become first-order SMT parameters.  The discovery walk records
-  ;; only closed, fully-forced builtin aliases, so substituting them here is a
-  ;; capture-free beta step rather than an approximation.
-  (define (static-alias-term alias)
-    (and (vector? alias) (= (vector-length alias) 2)
-         (eq? (vector-ref alias 0) 'static-builtin)
-         (vector-ref alias 1)))
+  (define (shift-free-variables term amount cutoff)
+    (case (vector-ref term 0)
+      ((var)
+       (immutable-vector
+        'var
+        (let ((index (vector-ref term 1)))
+          (if (> index cutoff) (+ index amount) index))))
+      ((lam)
+       (immutable-vector
+        'lam (vector-ref term 1)
+        (shift-free-variables
+         (vector-ref term 2) amount (+ cutoff 1))))
+      ((delay force)
+       (immutable-vector
+        (vector-ref term 0)
+        (shift-free-variables (vector-ref term 1) amount cutoff)))
+      ((app)
+       (immutable-vector
+        'app
+        (shift-free-variables (vector-ref term 1) amount cutoff)
+        (shift-free-variables (vector-ref term 2) amount cutoff)))
+      ((constr)
+       (immutable-vector
+        'constr (vector-ref term 1)
+        (map (lambda (field)
+               (shift-free-variables field amount cutoff))
+             (vector-ref term 2))))
+      ((case)
+       (immutable-vector
+        'case
+        (shift-free-variables (vector-ref term 1) amount cutoff)
+        (map (lambda (alternative)
+               (shift-free-variables alternative amount cutoff))
+             (vector-ref term 2))))
+      (else term)))
+
+  ;; Native SMT parameters are first-order.  Final UPLC nevertheless often
+  ;; puts a fixed point under an administrative lambda and has the recursive
+  ;; body capture that lambda's function-valued argument.  A lambda is already
+  ;; a CEK value, so specializing its syntax into the recursive body preserves
+  ;; call-by-value behavior.  Any free variables of the lambda remain visible
+  ;; to ordinary capture analysis and are lambda-lifted as first-order SMT
+  ;; parameters.
+  ;;
+  ;; Closed, fully-forced builtin aliases use the same path.  DISTANCE is the
+  ;; number of binders between the alias's defining environment and its use.
+  (define (static-alias-term alias distance)
+    (and
+     (vector? alias)
+     (or (= (vector-length alias) 2)
+         (= (vector-length alias) 3))
+     (case (vector-ref alias 0)
+       ((static-builtin) (vector-ref alias 1))
+       ((static-lambda)
+        (shift-free-variables
+         (vector-ref alias 1)
+         (+ distance
+            (if (= (vector-length alias) 3)
+                (vector-ref alias 2)
+                0))
+         0))
+       (else #f))))
 
   (define (inline-static-outer-references term aliases)
-    (define (walk current locals)
+    (define (walk current locals active-aliases)
       (case (vector-ref current 0)
         ((var)
          (let ((index (vector-ref current 1)))
            (if (> index locals)
-               (or (static-alias-term
-                    (alias-ref aliases (- index locals)))
-                   current)
+               (let* ((alias (alias-ref aliases (- index locals)))
+                      (replacement
+                       (and (not (memq alias active-aliases))
+                            (static-alias-term alias index))))
+                 (if replacement
+                     (walk replacement locals
+                           (cons alias active-aliases))
+                     current))
                current)))
         ((lam)
          (immutable-vector
           'lam (vector-ref current 1)
-          (walk (vector-ref current 2) (+ locals 1))))
+          (walk (vector-ref current 2) (+ locals 1) active-aliases)))
         ((delay force)
          (immutable-vector (vector-ref current 0)
-                           (walk (vector-ref current 1) locals)))
+                           (walk (vector-ref current 1) locals
+                                 active-aliases)))
         ((app)
          (immutable-vector
-          'app (walk (vector-ref current 1) locals)
-          (walk (vector-ref current 2) locals)))
+          'app
+          (walk (vector-ref current 1) locals active-aliases)
+          (walk (vector-ref current 2) locals active-aliases)))
         ((constr)
          (immutable-vector
           'constr (vector-ref current 1)
-          (map (lambda (field) (walk field locals))
+          (map (lambda (field)
+                 (walk field locals active-aliases))
                (vector-ref current 2))))
         ((case)
          (immutable-vector
-          'case (walk (vector-ref current 1) locals)
-          (map (lambda (alternative) (walk alternative locals))
+          'case
+          (walk (vector-ref current 1) locals active-aliases)
+          (map (lambda (alternative)
+                 (walk alternative locals active-aliases))
                (vector-ref current 2))))
         (else current)))
-    (walk term 0))
+    (walk term 0 '()))
 
   ;; Eliminate a constructor case only when every constructor field is already
   ;; a syntactic CEK value.  This is the administrative pattern emitted by
@@ -375,40 +479,6 @@
   ;; symbolic evaluator.  The returned cost is charged conservatively at each
   ;; recursive entry, preserving the public finite-fuel boundary.
   (define (simplify-static-constructor-cases term)
-    (define (shift-free current amount cutoff)
-      (case (vector-ref current 0)
-        ((var)
-         (immutable-vector
-          'var
-          (let ((index (vector-ref current 1)))
-            (if (> index cutoff) (+ index amount) index))))
-        ((lam)
-         (immutable-vector
-          'lam (vector-ref current 1)
-          (shift-free (vector-ref current 2) amount (+ cutoff 1))))
-        ((delay force)
-         (immutable-vector
-          (vector-ref current 0)
-          (shift-free (vector-ref current 1) amount cutoff)))
-        ((app)
-         (immutable-vector
-          'app
-          (shift-free (vector-ref current 1) amount cutoff)
-          (shift-free (vector-ref current 2) amount cutoff)))
-        ((constr)
-         (immutable-vector
-          'constr (vector-ref current 1)
-          (map (lambda (field) (shift-free field amount cutoff))
-               (vector-ref current 2))))
-        ((case)
-         (immutable-vector
-          'case
-          (shift-free (vector-ref current 1) amount cutoff)
-          (map (lambda (alternative)
-                 (shift-free alternative amount cutoff))
-               (vector-ref current 2))))
-        (else current)))
-
     ;; Final UPLC commonly encodes a local recursive functional as
     ;;
     ;;   (\functional. ... ((\r. r r) functional) ...) (\self. ...)
@@ -425,7 +495,8 @@
            (let ((index (vector-ref current 1))
                  (target (+ nested 1)))
              (cond
-              ((= index target) (shift-free argument nested 0))
+              ((= index target)
+               (shift-free-variables argument nested 0))
               ((> index target)
                (immutable-vector 'var (- index 1)))
               (else current))))
@@ -496,7 +567,7 @@
              (body
               (fold-left
                app
-               (shift-free alternative count 0)
+               (shift-free-variables alternative count 0)
                (let loop ((index count) (variables '()))
                  (if (= index 0) variables
                      (loop (- index 1)
@@ -507,8 +578,8 @@
                (- index 1)
                (app
                 (lam result)
-                (shift-free (list-ref fields (- index 1))
-                            (- index 1) 0)))))))
+                (shift-free-variables
+                 (list-ref fields (- index 1)) (- index 1) 0)))))))
     (define (walk current)
       (case (vector-ref current 0)
         ((lam)
@@ -590,13 +661,15 @@
                 (let* ((captures (body-outer-captures body arity))
                        (lifted (lambda-lift-captures body arity captures))
                        (total-arity (+ arity (length captures))))
-                  (let-values (((simplified simplification-cost)
-                                (simplify-static-constructor-cases lifted)))
-                    (make-native-recursion-binding
-                     id kind arity captures simplified 'bound
-                     (+ 16 simplification-cost)
-                     (list-recursion-shape simplified arity)
-                     (binding-result-kind simplified total-arity)))))))))
+                  (and
+                   (captures-first-order? body arity captures)
+                   (let-values (((simplified simplification-cost)
+                                 (simplify-static-constructor-cases lifted)))
+                     (make-native-recursion-binding
+                      id kind arity captures simplified 'bound
+                      (+ 16 simplification-cost)
+                      (list-recursion-shape simplified arity)
+                      (binding-result-kind simplified total-arity))))))))))
 
   (define (binding-from-redex-lambda id kind redex-lambda aliases)
     (let ((redex-lambda
@@ -609,13 +682,15 @@
                 (let* ((captures (body-outer-captures body arity))
                        (lifted (lambda-lift-captures body arity captures))
                        (total-arity (+ arity (length captures))))
-                  (let-values (((simplified simplification-cost)
-                                (simplify-static-constructor-cases lifted)))
-                    (make-native-recursion-binding
-                     id kind arity captures simplified 'redex
-                     (+ 16 simplification-cost)
-                     (list-recursion-shape simplified arity)
-                     (binding-result-kind simplified total-arity)))))))))
+                  (and
+                   (captures-first-order? body arity captures)
+                   (let-values (((simplified simplification-cost)
+                                 (simplify-static-constructor-cases lifted)))
+                     (make-native-recursion-binding
+                      id kind arity captures simplified 'redex
+                      (+ 16 simplification-cost)
+                      (list-recursion-shape simplified arity)
+                      (binding-result-kind simplified total-arity))))))))))
 
   (define (alias-ref aliases index)
     (and (> index 0) (<= index (length aliases))
@@ -656,6 +731,77 @@
                 (cons (vector-ref current 2) arguments))
           (cons current arguments))))
 
+  ;; PlutusTx commonly fuses the initial recursive call into pfix's left half:
+  ;;
+  ;;   (\r. r r initial-arg ...) functional
+  ;;
+  ;; This is the CBV-equivalent administrative form of:
+  ;;
+  ;;   ((\r. r r) functional) initial-arg ...
+  ;;
+  ;; Return the initial arguments with the seed lambda's binder removed.  A
+  ;; reference to that binder anywhere except the exact `r r` head rejects the
+  ;; shape, so this cannot reinterpret an arbitrary self-application.
+  (define (fused-pfix-initial-arguments term)
+    (define (remove-seed-binder root)
+      (let ((valid? #t))
+        (define (walk current nested)
+          (case (vector-ref current 0)
+            ((var)
+             (let ((index (vector-ref current 1))
+                   (target (+ nested 1)))
+               (cond
+                ((= index target)
+                 (set! valid? #f)
+                 current)
+                ((> index target)
+                 (immutable-vector 'var (- index 1)))
+                (else current))))
+            ((lam)
+             (immutable-vector
+              'lam (vector-ref current 1)
+              (walk (vector-ref current 2) (+ nested 1))))
+            ((delay force)
+             (immutable-vector
+              (vector-ref current 0)
+              (walk (vector-ref current 1) nested)))
+            ((app)
+             (immutable-vector
+              'app
+              (walk (vector-ref current 1) nested)
+              (walk (vector-ref current 2) nested)))
+            ((constr)
+             (immutable-vector
+              'constr (vector-ref current 1)
+              (map (lambda (field) (walk field nested))
+                   (vector-ref current 2))))
+            ((case)
+             (immutable-vector
+              'case
+              (walk (vector-ref current 1) nested)
+              (map (lambda (alternative) (walk alternative nested))
+                   (vector-ref current 2))))
+            (else current)))
+        (let ((result (walk root 0)))
+          (and valid? result))))
+    (and
+     (node? term 'app 3)
+     (let ((seed (vector-ref term 1)))
+       (and
+        (node? seed 'lam 3)
+        (let* ((spine (application-spine (vector-ref seed 2)))
+               (head (car spine))
+               (arguments (cdr spine)))
+          (and
+           (node? head 'var 2)
+           (= (vector-ref head 1) 1)
+           (pair? arguments)
+           (node? (car arguments) 'var 2)
+           (= (vector-ref (car arguments) 1) 1)
+           (pair? (cdr arguments))
+           (let ((lifted (map remove-seed-binder (cdr arguments))))
+             (and (for-all values lifted) lifted))))))))
+
   (define (strict-null-list-branches body arity)
     (and
      (> arity 0)
@@ -676,6 +822,30 @@
                    (node? (caddr arguments) 'delay 2)
                    (cons (vector-ref (cadr arguments) 1)
                          (vector-ref (caddr arguments) 1))))))))
+
+  ;; PlutusTx emits the same strict list split through chooseList rather than
+  ;; nullList/ifThenElse:
+  ;;
+  ;;   force (chooseList xs (delay nil-branch) (delay cons-branch))
+  ;;
+  ;; chooseList is polymorphic and does not pass head/tail to the selected
+  ;; branch; generated cons branches use headList/tailList on XS directly.
+  (define (strict-choose-list-branches body arity)
+    (and
+     (> arity 0)
+     (node? body 'force 2)
+     (let* ((spine (application-spine (vector-ref body 1)))
+            (head (car spine))
+            (arguments (cdr spine)))
+       (and
+        (forced-builtin? head "chooseList")
+        (= (length arguments) 3)
+        (node? (car arguments) 'var 2)
+        (= (vector-ref (car arguments) 1) 1)
+        (node? (cadr arguments) 'delay 2)
+        (node? (caddr arguments) 'delay 2)
+        (cons (vector-ref (cadr arguments) 1)
+              (vector-ref (caddr arguments) 1))))))
 
   ;; Final UPLC commonly compiles a recursive list match directly as
   ;;
@@ -740,6 +910,7 @@
 
   (define (list-recursion-shape body arity)
     (or (strict-null-list-branches body arity)
+        (strict-choose-list-branches body arity)
         (and (direct-pair-data-list-case? body arity)
              'direct-pair-data-list-case)
         (and (direct-list-case? body arity) 'direct-list-case)
@@ -859,7 +1030,10 @@
     ;; outcomes while their recursive definition is inferred.  Select the
     ;; small, first-order fixpoints automatically and leave larger candidates
     ;; on the existing bounded path; this gives one safe hybrid compilation.
-    (define native-body-node-limit 256)
+    ;; Call-site specialization can inline a predicate closure into a strict
+    ;; list scan.  Such specialized bodies remain small enough to compile
+    ;; structurally, but can exceed the older generic-helper cutoff.
+    (define native-body-node-limit 512)
     (define (body-node-count root)
       (define (walk current)
         (+ 1
@@ -931,9 +1105,48 @@
          (list-recursion-shape
           body (native-recursion-binding-arity binding))
          (native-recursion-binding-result-kind binding)))
+      ;; Final UPLC frequently applies a curried helper in one application
+      ;; spine, for example:
+      ;;
+      ;;   ((\list. \predicate. ...fix...) list-expression) predicate-lambda
+      ;;
+      ;; Looking through only the inner application enters the helper with an
+      ;; unknown predicate and makes the fixed point appear higher-order.  The
+      ;; full spine supplies aliases for every lambda without beta-reducing the
+      ;; term or changing its evaluation order.
+      (define (multi-lambda-application term)
+        (and
+         (node? term 'app 3)
+         (let* ((spine (application-spine term))
+                (head (car spine))
+                (arguments (cdr spine)))
+           (let loop ((function head) (remaining arguments)
+                      (names '()) (count 0))
+             (cond
+              ((null? remaining)
+               (and (>= count 2)
+                    (vector (reverse names) function arguments)))
+              ((node? function 'lam 3)
+               (loop (vector-ref function 2) (cdr remaining)
+                     (cons (vector-ref function 1) names) (+ count 1)))
+              (else #f))))))
       (define (walk-uncached current aliases)
         (let* ((id next-id)
-               (binding (extract-binding current aliases id)))
+               (fused-arguments
+                (fused-pfix-initial-arguments current))
+               (fused-candidate
+                (and
+                 fused-arguments
+                 (extract-binding
+                  (app canonical-pfix-left (vector-ref current 2))
+                  aliases id)))
+               (fused-binding fused-candidate)
+               (binding
+                (or fused-binding
+                    (extract-binding current aliases id)))
+               (multi-application
+                (and (not binding)
+                     (multi-lambda-application current))))
           (cond
            (binding
             (fresh-id)
@@ -947,9 +1160,51 @@
                    (body
                     (walk (native-recursion-binding-body binding)
                           (make-list body-environment-size #f))))
-              (record-binding (binding-with-body binding body))))
+              (let ((reference
+                     (record-binding
+                      (binding-with-body binding body))))
+                (if fused-binding
+                    (fold-left
+                     app reference
+                     (map (lambda (argument) (walk argument aliases))
+                          fused-arguments))
+                    reference))))
            ((not (and (vector? current) (> (vector-length current) 0)))
             current)
+           (multi-application
+            (let ((names (vector-ref multi-application 0))
+                  (body (vector-ref multi-application 1))
+                  (arguments (vector-ref multi-application 2)))
+              (let loop ((remaining arguments) (index 1)
+                         (reverse-arguments '())
+                         (argument-aliases '()))
+                (if (null? remaining)
+                    (let* ((transformed-body
+                            (walk body (append argument-aliases aliases)))
+                           (transformed-function
+                            (fold-right
+                             (lambda (name nested)
+                               (immutable-vector 'lam name nested))
+                             transformed-body names)))
+                      (fold-left app transformed-function
+                                 (reverse reverse-arguments)))
+                    (let* ((raw-argument (car remaining))
+                           (raw-lambda? (node? raw-argument 'lam 3))
+                           (argument
+                            (if raw-lambda?
+                                raw-argument
+                                (walk raw-argument aliases)))
+                           (alias
+                            (cond
+                             ((closed-forced-builtin-value? argument)
+                              (immutable-vector 'static-builtin argument))
+                             ((node? argument 'lam 3)
+                              (immutable-vector
+                               'static-lambda argument (- index 1)))
+                             (else #f))))
+                      (loop (cdr remaining) (+ index 1)
+                            (cons argument reverse-arguments)
+                            (cons alias argument-aliases)))))))
            ((node? current 'lam 3)
             (immutable-vector
              'lam (vector-ref current 1)
@@ -973,10 +1228,24 @@
            ;; an SMT Val formal can be applied as a function.
            ((and (node? current 'app 3)
                  (node? (vector-ref current 1) 'lam 3))
-            (let* ((argument (walk (vector-ref current 2) aliases))
+            (let* ((raw-argument (vector-ref current 2))
+                   ;; Defer walking a lambda value until a statically known
+                   ;; call site supplies its arguments.  Discovering a fixed
+                   ;; point inside the generic helper here would capture its
+                   ;; higher-order formal before specialization can remove it.
+                   (raw-lambda-argument? (node? raw-argument 'lam 3))
+                   (argument
+                    (if raw-lambda-argument?
+                        raw-argument
+                        (walk raw-argument aliases)))
+                   (lambda-argument? (node? argument 'lam 3))
                    (alias
-                    (and (closed-forced-builtin-value? argument)
-                         (immutable-vector 'static-builtin argument))))
+                    (cond
+                     ((closed-forced-builtin-value? argument)
+                      (immutable-vector 'static-builtin argument))
+                     (lambda-argument?
+                      (immutable-vector 'static-lambda argument))
+                     (else #f))))
               (immutable-vector
                'app
                (immutable-vector

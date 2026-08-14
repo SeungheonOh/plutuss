@@ -242,16 +242,11 @@
     (and (list? type) (= (length type) 2) (eq? (car type) 'list)
          (eq? (cadr type) 'data)))
 
-  ;; Convert text/DSL source syntax to the exact Const constructor chosen by
-  ;; Moist.CEK.UplcParser.parseConstValue.  Only `(list data)` and
-  ;; `(pair data data)` are specialized.  In particular, a source
+  ;; Convert source constants to exact compiler constructors.  Preserve the
+  ;; runtime-specialized Data list and Data pair representations encoded by
+  ;; their UPLC BuiltinType.  In particular, a source
   ;; `(list (pair data data))` is ConstList [PairData ...], never
   ;; ConstPairDataList; that latter constructor is produced by builtins.
-  ;;
-  ;; This must remain distinct from Flat decoding below.  Plutuss's public
-  ;; `(BuiltinType . value)` constant shape does not retain that provenance,
-  ;; while Moist's text parser and Flat decoder deliberately choose different
-  ;; Const constructors for these two specialized source types.
   (define (exact-constant-from-text-uplc constant)
     (let ((type (car constant)) (value (cdr constant)))
       (cond
@@ -289,42 +284,14 @@
         (assertion-violation 'exact-constant-from-text-uplc
                              "unsupported UPLC constant" constant)))))
 
-  ;; Convert a conventional Plutuss constant produced by Flat decoding to the
-  ;; constructors chosen by Moist.Plutus.Decode.decodeConstValue.  Flat never
-  ;; specializes lists or pairs based on their element types: every list is a
-  ;; ConstList and every pair is a Pair, recursively.
+  ;; Flat decoding returns the same `(BuiltinType . value)` information as the
+  ;; text frontend.  Use that type information here as well: serializing and
+  ;; decoding a UPLC term must not change whether ListData, ConstrData, or
+  ;; MapData accepts one of its constants.  The older port mirrored a decoder
+  ;; implementation detail that turned `(list data)` into generic ConstList;
+  ;; this made valid Flat programs fail while the concrete CEK accepted them.
   (define (exact-constant-from-flat-uplc constant)
-    (let ((type (car constant)) (value (cdr constant)))
-      (cond
-       ((eq? type 'integer) (exact-const-integer value))
-       ((eq? type 'bytestring) (exact-const-bytes value))
-       ((eq? type 'string) (exact-const-string value))
-       ((eq? type 'unit) exact-const-unit)
-       ((eq? type 'bool) (exact-const-bool value))
-       ((and (list? type) (= (length type) 2)
-             (eq? (car type) 'list))
-        (exact-const-list
-         (map (lambda (item)
-                (exact-constant-from-flat-uplc (cons (cadr type) item)))
-              value)))
-       ((and (list? type) (= (length type) 2)
-             (eq? (car type) 'array))
-        (exact-const-array
-         (map (lambda (item)
-                (exact-constant-from-flat-uplc (cons (cadr type) item)))
-              value)))
-       ((and (list? type) (= (length type) 3)
-             (eq? (car type) 'pair))
-        (exact-const-pair
-         (exact-constant-from-flat-uplc (cons (cadr type) (car value)))
-         (exact-constant-from-flat-uplc (cons (caddr type) (cdr value)))))
-       ((eq? type 'data) (exact-const-data value))
-       ((eq? type 'g1) exact-const-g1)
-       ((eq? type 'g2) exact-const-g2)
-       ((eq? type 'ml) exact-const-ml)
-       (else
-        (assertion-violation 'exact-constant-from-flat-uplc
-                             "unsupported UPLC constant" constant)))))
+    (exact-constant-from-text-uplc constant))
 
   ;; Backwards-compatible internal name.  The unqualified source adapter has
   ;; always denoted Moist's text parser/DSL semantics.

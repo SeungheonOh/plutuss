@@ -11,6 +11,7 @@
 ;;;     chez --script cip-143-prop/run-property.ss \
 ;;;       symbolic-witness native symbolic-token combined 250
 ;;; Optional trailing arguments are TOKEN-MODE, SCOPE, CEK-FUEL, and MAX-LENGTH.
+;;; Set CIP143_SMT_OUT to write the exact status-only SMT-LIB sent to Z3.
 (import (chezscheme)
         (plutuss)
         (plutuss smt syntax)
@@ -20,6 +21,7 @@
         (cip143 predicate)
         (prefix (cip143 symbolic-context) arbitrary:)
         (prefix (cip143 ledger-symbolic-context) ledger:)
+        (prefix (cip143 ledger-shape-context) shape:)
         (prefix (cip143 ledger-smt-query) ledger-smt:)
         (prefix (cip143 bounded-symbolic-context) bounded:))
 
@@ -108,23 +110,42 @@
      (path-under-context-tx-info-field? path field-index))
    paths))
 
-(define (case-components case-name token-mode maximum-length)
+(define (case-components case-name token-mode maximum-length scope)
   (if (memq case-name
-            '(symbolic-context ledger-symbolic-context symbolic-witness))
+            '(symbolic-context ledger-symbolic-context
+                               ledger-unconstrained-context
+                               ledger-shape-upper-bound
+                               ledger-shape-partition symbolic-witness))
       (let* ((arbitrary? (eq? case-name 'symbolic-context))
-             (ledger? (eq? case-name 'ledger-symbolic-context))
+             (ledger?
+              (memq case-name
+                    '(ledger-symbolic-context ledger-unconstrained-context
+                                              ledger-shape-upper-bound
+                                              ledger-shape-partition)))
+             (partition? (eq? case-name 'ledger-shape-partition))
+             (shape-upper? (eq? case-name 'ledger-shape-upper-bound))
+             (needs-observations?
+              (memq scope
+                    '(combined compile-only predicate-only
+                               predicate-compile-only)))
              (context-declarations
               (cond
                (arbitrary?
                 (arbitrary:length-bounded-symbolic-script-context-declarations
                  maximum-length))
-               (ledger?
-                (ledger:ledger-symbolic-script-context-declarations
+               (partition?
+                    (shape:ledger-partition-script-context-declarations
+                     maximum-length 1 2 2))
+               (shape-upper?
+                (shape:ledger-symbolic-script-context-declarations
                  maximum-length))
+               (ledger?
+                    (ledger:ledger-symbolic-script-context-declarations
+                     maximum-length))
                (else
                 (bounded:bounded-symbolic-script-context-declarations))))
              (observation-declarations
-              (if arbitrary?
+              (if (or arbitrary? (not needs-observations?))
                   '()
                   (list (symbolic-integer "observed_input_qty")
                         (symbolic-integer "observed_output_qty")
@@ -143,17 +164,27 @@
          (cond
           (arbitrary?
            (arbitrary:length-bounded-symbolic-script-context-term))
+          (partition?
+           (shape:ledger-partition-script-context-term
+            maximum-length 1 2 2))
+          (shape-upper?
+           (shape:ledger-symbolic-script-context-term maximum-length))
           (ledger?
            (ledger:ledger-symbolic-script-context-term maximum-length))
           (else (bounded:bounded-symbolic-script-context-term)))
          (cond
           (arbitrary?
            (arbitrary:length-bounded-symbolic-token-name-term))
+          (partition?
+           (shape:ledger-partition-token-name-term
+            maximum-length 1 2 2))
+          (shape-upper?
+           (shape:ledger-symbolic-token-name-term maximum-length))
           (ledger?
            (ledger:ledger-symbolic-token-name-term maximum-length))
           (else (bounded:bounded-symbolic-token-name-term)))
          (and
-          (not arbitrary?)
+          (not arbitrary?) needs-observations?
           (list (smt-parameter first-observation-index)
                 (smt-parameter (+ first-observation-index 1))
                 (smt-parameter (+ first-observation-index 2))))
@@ -317,16 +348,25 @@
 
 (define (run case-name mode token-mode scope fuel maximum-length)
   (call-with-values
-   (lambda () (case-components case-name token-mode maximum-length))
+   (lambda ()
+     (case-components case-name token-mode maximum-length scope))
    (lambda (datum paths declarations context-template token-name observations
                   collection-limit)
      (printf
       "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nMAX_LENGTH argument: ~a\n"
       case-name mode token-mode scope fuel maximum-length)
-     (when (eq? case-name 'ledger-symbolic-context)
+     (when (memq case-name
+                 '(ledger-symbolic-context ledger-unconstrained-context
+                                           ledger-shape-upper-bound
+                                           ledger-shape-partition))
        (printf
-        "effective static SMT bounds: inputs <= 20, outputs <= 20, reference inputs <= 20, bytes <= 64, datum map <= ~a\n"
-        (min maximum-length 5)))
+        (case case-name
+          ((ledger-shape-partition)
+           "effective shape partition: inputs = 1, outputs = 2, reference inputs = 2; byte ranges checked\n")
+          ((ledger-unconstrained-context)
+           "effective SMT Data domain: no shape, depth, width, list-length, or byte-range guards\n")
+          (else
+           "effective static SMT bounds: inputs <= 20, outputs <= 20, reference inputs <= 20; byte ranges unchecked\n"))))
      (if datum
          (begin
            (printf "fixture CBOR bytes: ~a\n"
@@ -344,7 +384,9 @@
             paths))
          (printf
           (string-append
-           "context source: schema-typed symbolic ScriptContext (no fixture)\n"
+           (if (eq? case-name 'ledger-unconstrained-context)
+               "context source: constructed symbolic ScriptContext with unconstrained Data containers (no fixture)\n"
+               "context source: schema-typed symbolic ScriptContext (no fixture)\n")
            (case case-name
              ((symbolic-context)
               (string-append
@@ -358,11 +400,30 @@
                "collections + bounded auxiliary Data + token name\n"
                "collection cardinalities: inputs, outputs, and reference "
                "inputs use independent 20-step SMT schema fuel (not CEK fuel)\n"
-               "validation traversal: static schema/Data/byte fuel only; no "
+               "validation traversal: static schema/Data container fuel; "
+               "byte ranges deliberately over-approximated; no "
                "generic data_valid or dlist_valid assumptions\n"
                "structure boundary: every collection element is checked as "
                "Plutus V3 Ledger Data; each inline datum is WSC global params, "
                "a WSC directory node, or I 42\n"))
+             ((ledger-unconstrained-context)
+              (string-append
+               "symbolic inputs: the same composed ScriptContext shell, but its "
+               "transaction collections and auxiliary Data containers are arbitrary\n"
+               "diagnostic boundary: no Ledger/WSC schema assertions, no Data "
+               "depth/width/list guards, and no byte-range guards\n"))
+             ((ledger-shape-partition)
+              (string-append
+               "symbolic inputs: fixture-free 1/2/2 Ledger/WSC constructor partition "
+               "with symbolic hashes, policies, token names, quantities, and indices\n"
+               "cardinality purpose: existential acceptance/counterexample benchmark; "
+               "not the complete <=20 domain\n"))
+             ((ledger-shape-upper-bound)
+              (string-append
+               "symbolic inputs: fixture-free Ledger/WSC constructor partition "
+               "with three independent lengths from 0 through 20\n"
+               "diagnostic status: complete cardinality range in one formula, "
+               "but the production validator currently times out\n"))
              (else
               "symbolic inputs: 67 fixed-shape leaves + context shell + token name\n"))
            (case scope
@@ -416,9 +477,18 @@
            (exit 2))
          (let* ((ledger-query-start (real-time))
                 (ledger-query
-                 (and (eq? case-name 'ledger-symbolic-context)
-                      (ledger-smt:make-ledger-smt-query
-                       compiled declarations)))
+                 (and (memq case-name
+                            '(ledger-symbolic-context
+                                                      ledger-unconstrained-context
+                                                      ledger-shape-upper-bound
+                                                      ledger-shape-partition))
+                      (if (eq? case-name 'ledger-unconstrained-context)
+                          (ledger-smt:make-ledger-smt-query/unconstrained
+                           compiled declarations)
+                          (ledger-smt:make-ledger-smt-query
+                           compiled declarations
+                           (not (eq? case-name
+                                    'ledger-shape-partition))))))
                 (ledger-query-ms (- (real-time) ledger-query-start))
                 (script-copy
                  (if ledger-query
@@ -427,7 +497,12 @@
                 (smtlib
                  (if ledger-query
                      (ledger-smt:ledger-smt-query-smtlib ledger-query)
-                     (compiled-query-smtlib compiled))))
+                     (compiled-query-smtlib compiled)))
+                (status-smtlib
+                 (if ledger-query
+                     (ledger-smt:ledger-smt-query-status-smtlib ledger-query)
+                     (compiled-query-status-smtlib compiled)))
+                (smt-output-path (getenv "CIP143_SMT_OUT")))
            (when ledger-query
              (printf "CIP-143 SMT extension ms: ~a\n" ledger-query-ms))
            (call-with-values
@@ -436,6 +511,13 @@
               (printf "native UPLC groups/functions: ~a/~a\n"
                       groups functions)))
            (printf "SMT-LIB bytes: ~a\n" (string-length smtlib))
+           (when smt-output-path
+             (call-with-output-file
+              smt-output-path
+              (lambda (port) (put-string port status-smtlib))
+              'replace)
+             (printf "exact Z3 status query written: ~a (~a bytes)\n"
+                     smt-output-path (string-length status-smtlib)))
            (let* ((assertions (smt-script-assertions script-copy))
                   ;; Declaration assumptions precede the single grouped query
                   ;; assertion, so inspect the last assertion in the script.
@@ -482,7 +564,9 @@
                                  "tx_reference_inputs_length"
                                  "tx_outputs_length"
                                  "tx_datums_length"
-                                 "token_name"))))))))))))
+                                 "token_name"))
+                     (when ledger-query
+                       (printf "witness values: ~a\n" model))))))))))))
 
 (let* ((arguments (cdr (command-line)))
        (case-name

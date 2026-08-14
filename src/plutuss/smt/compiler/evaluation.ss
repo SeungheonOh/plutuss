@@ -1089,6 +1089,7 @@
            (list-shape (native-recursion-binding-list-branches binding))
            (pair-data-list-only?
             (eq? list-shape 'direct-pair-data-list-case))
+           (polymorphic-list? (pair? list-shape))
            (conditional-list-case?
             (memq list-shape
                   '(direct-list-case direct-pair-data-list-case
@@ -1139,7 +1140,9 @@
                (count (and budget? (native-list-budget-count call-fuel)))
                (is-vlist (smt-is-ctor "VList" value))
                (is-dlist (smt-is-ctor "VDataList" value))
-               (supported (smt-or is-vlist is-dlist))
+               (is-dplist (smt-is-ctor "VPairDataList" value))
+               (supported
+                (smt-or is-vlist (smt-or is-dlist is-dplist)))
                (fuel-expression
                 (if budget?
                     (smt-ite
@@ -1151,7 +1154,13 @@
                       (smt-app "native_fuel_dlist"
                                (list
                                 (smt-app "unVDataList" (list value))))
-                      (smt-app "NativeFuelZ" '())))
+                      (smt-ite
+                       is-dplist
+                       (smt-app "native_fuel_dplist"
+                                (list
+                                 (smt-app
+                                  "unVPairDataList" (list value))))
+                       (smt-app "NativeFuelZ" '()))))
                     call-fuel))
                (within-budget
                 (and budget?
@@ -1164,11 +1173,19 @@
                         (smt-app "vlist_length"
                                  (list (smt-app "unVList" (list value))))
                         (smt-int count))
-                       (smt-lt
-                        (smt-app "dlist_length"
-                                 (list
-                                  (smt-app "unVDataList" (list value))))
-                        (smt-int count))))))
+                       (smt-ite
+                        is-dlist
+                        (smt-lt
+                         (smt-app "dlist_length"
+                                  (list
+                                   (smt-app "unVDataList" (list value))))
+                         (smt-int count))
+                        (smt-lt
+                         (smt-app "dplist_length"
+                                  (list
+                                   (smt-app
+                                    "unVPairDataList" (list value))))
+                         (smt-int count)))))))
                (outcomes
                 (native-result-call-outcomes
                  (smt-app
@@ -1204,7 +1221,7 @@
                    "pair-data-list recursion received a data list")
                   (call "dlist" (vector-ref constant 1))))
              ((pair-data-list)
-              (if pair-data-list-only?
+              (if (or pair-data-list-only? polymorphic-list?)
                   (call "dplist" (vector-ref constant 1))
                   (assertion-violation
                    'native-list-call-outcomes
@@ -1340,8 +1357,8 @@
                         (if (exact-const? constant)
                             (symbolic-value-from-exact-constant constant)
                             ;; The checked boundary admits conventional
-                            ;; constants only when text and Flat decoding pick
-                            ;; the same recursive Const constructors.
+                            ;; constants after validating their recursively
+                            ;; typed source representation.
                             (symbolic-constant-from-uplc constant))))
                      error-outcomes))
                 ((builtin)
@@ -1574,6 +1591,22 @@
     (smt-any
      (map (lambda (entry) (smt-eq tag (smt-int (car entry)))) enumerated)))
 
+  ;; Bool cases have exactly the tags false=0 and true=1. Encoding a symbolic
+  ;; Bool through `(ite condition 1 0)` and immediately comparing that integer
+  ;; with 0 or 1 creates large, repeated arithmetic-shaped branch guards.
+  ;; Retain the equivalent Boolean condition directly.
+  (define (bool-case-condition expression index)
+    (case index
+      ((0) (smt-not expression))
+      ((1) expression)
+      (else smt-false)))
+
+  (define (bool-case-covered alternatives expression)
+    (case (length alternatives)
+      ((0) smt-false)
+      ((1) (smt-not expression))
+      (else smt-true)))
+
   (define (case-constructor fuel environment tag fields alternatives)
     (if (eq? (smt-expr-tag tag) 'int)
         (let* ((index (vector-ref tag 1))
@@ -1609,16 +1642,17 @@
               (if alternative
                   (symbolic-evaluate fuel environment alternative)
                   error-outcomes))
-            (let* ((tag (smt-ite expression (smt-int 1) (smt-int 0)))
-               (enumerated (enumerate-values alternatives))
+            (let* ((enumerated (enumerate-values alternatives))
                (branches
                 (map (lambda (entry)
-                       (cons (smt-eq tag (smt-int (car entry)))
+                       (cons (bool-case-condition expression (car entry))
                              (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
               (branch-outcomes
                branches
-               (list (smt-not (covered-tag-expression enumerated tag))))))))
+               (list
+                (smt-not
+                 (bool-case-covered alternatives expression))))))))
 
   (define (case-unit fuel environment alternatives)
     (if (> (length alternatives) 1)
@@ -1766,9 +1800,7 @@
            (enumerated (enumerate-values alternatives))
            (tag-covered
             (lambda (tag) (covered-tag-expression enumerated tag)))
-           (bool-tag
-            (smt-ite (smt-app "unVBool" (list value))
-                     (smt-int 1) (smt-int 0)))
+           (bool-expression (smt-app "unVBool" (list value)))
            (bool-branches
             (if (or (not (possible? "VBool"))
                     (> (length alternatives) 2))
@@ -1777,7 +1809,8 @@
                        (cons
                         (smt-all
                          (list (smt-is-ctor "VBool" value)
-                               (smt-eq bool-tag (smt-int (car entry)))))
+                               (bool-case-condition
+                                bool-expression (car entry))))
                         (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
            (bool-error
@@ -1787,7 +1820,9 @@
               (smt-is-ctor "VBool" value))
              (else
               (smt-and (smt-is-ctor "VBool" value)
-                       (smt-not (tag-covered bool-tag))))))
+                       (smt-not
+                        (bool-case-covered
+                         alternatives bool-expression))))))
            (unit-alternative (list-ref/option alternatives 0))
            (unit-branches
             (if (or (not (possible? "VUnit"))
@@ -3892,7 +3927,11 @@
                       context binding 'vlist))
                     (data-list
                      (compile-native-binding-variant
-                      context binding 'dlist)))
+                      context binding 'dlist))
+                    (pair-data-list
+                     (and (pair? shape)
+                          (compile-native-binding-variant
+                           context binding 'dplist))))
                 (if (memq shape '(direct-list-case pair-second-list-case))
                     ;; Dynamic/non-list calls trigger the enclosing atomic
                     ;; fallback, so direct specializations need no dispatcher.
@@ -3952,11 +3991,24 @@
                                  (list
                                   (smt-app
                                    "unVDataList" (list argument)))))
-                               (smt-app "NativeError" '()))))))
+                               (smt-ite
+                                (smt-is-ctor "VPairDataList" argument)
+                                (smt-app
+                                 (native-function-name context id "dplist")
+                                 (append
+                                  call-arguments
+                                  (list
+                                   (smt-app
+                                    "unVPairDataList" (list argument)))))
+                                (smt-app "NativeError" '())))))))
                       (cons
                        (append (car value-list) (car data-list)
+                               (if pair-data-list
+                                   (car pair-data-list) '())
                                (list declaration))
                        (append (cdr value-list) (cdr data-list)
+                               (if pair-data-list
+                                   (cdr pair-data-list) '())
                                (list body))))))))
         (compile-native-binding-variant context binding 'run)))
 

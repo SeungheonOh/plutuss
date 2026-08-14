@@ -207,9 +207,9 @@
                   (mixed-name->debruijn term constant-adapter)))
              (and (uplc-term-valid? lowered) lowered)))))
 
-  ;; Plutuss's conventional constant payload does not record whether it came
-  ;; from textual UPLC/DSL construction or Flat decoding.  These entry points
-  ;; make that choice explicit before the checked compiler sees the term.
+  ;; Keep source-specific entry points for API compatibility and so each
+  ;; frontend can perform its own validation.  Both preserve the same UPLC
+  ;; BuiltinType-directed constant semantics.
   (define (smt-normalize-text-term term)
     (normalize-term-with-constant-adapter
      term exact-constant-from-text-uplc))
@@ -217,9 +217,9 @@
     (normalize-term-with-constant-adapter
      term exact-constant-from-flat-uplc))
 
-  ;; Ordinary `(plutuss dsl)` and frontend terms use Moist text-parser
-  ;; semantics.  Flat-decoded terms must use `smt-normalize-flat-term` or one
-  ;; of the `smt-compile-flat-*` conveniences below.
+  ;; Flat-decoded terms should use `smt-normalize-flat-term` or one of the
+  ;; `smt-compile-flat-*` conveniences below, even though constant semantics
+  ;; are now intentionally identical at both boundaries.
   (define smt-normalize-term smt-normalize-text-term)
 
   (define (normalize-assertion-with-constant-adapter

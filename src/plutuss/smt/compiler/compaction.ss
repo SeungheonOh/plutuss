@@ -82,10 +82,8 @@
           (if (not rest)
               (cons path value)
               (let ((rest-path (car rest)) (rest-value (cdr rest)))
-                (cons (smt-ite path smt-true rest-path)
-                      (if (smt-same-atom? value rest-value)
-                          value
-                          (smt-ite path value rest-value))))))))
+                (cons (smt-or path rest-path)
+                      (smt-smart-ite path value rest-value)))))))
 
   ;; (path value hint)
   (define (encoded-constant-list-successes outcomes)
@@ -124,10 +122,11 @@
                     (rest-path (vector-ref rest 0))
                     (rest-value (vector-ref rest 1))
                     (rest-hint (vector-ref rest 2)))
-                (if (smt-same-atom? value rest-value)
-                    (vector (smt-ite path smt-true rest-path)
+                (if (or (eq? value rest-value)
+                        (smt-same-atom? value rest-value))
+                    (vector (smt-or path rest-path)
                             value hint)
-                    (vector (smt-ite path smt-true rest-path)
+                    (vector (smt-or path rest-path)
                             (smt-ite path value rest-value)
                             (join-hints path hint rest-hint))))))))
 
