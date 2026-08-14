@@ -5,6 +5,7 @@
 ;;; TxInfo inputs/outputs and each nested Value map at solver time.
 (library (cip143 predicate)
   (export programmable-token-violation-predicate
+          programmable-token-violation-predicate/observed
           programmable-token-input-covers-output?
           programmable-token-quantities
           transfer-directory-currency-symbol
@@ -38,6 +39,9 @@
   (define (int-term value) (uplc (con integer ,value)))
   (define true-term (uplc (con bool #t)))
   (define false-term (uplc (con bool #f)))
+  (define (variable-term name) (vector 'var name))
+  (define (bind-term name value body)
+    (vector 'app (vector 'lam name body) value))
 
   (define (builtin1 name argument)
     (case name
@@ -198,8 +202,9 @@
      (lambda (programmable-input-quantity
               programmable-output-quantity
               programmable-mint-quantity)
-       ;; `programmable-mint-quantity` is returned for the loose ledger-validity
-       ;; condition; the requested property itself is exactly output <= input.
+       ;; Mint is returned for the loose ledger-validity condition. The
+       ;; requested withdrawal property itself compares UTxO input and output
+       ;; quantities, so it is exactly output <= input.
        (int-less-equal?
         programmable-output-quantity programmable-input-quantity))))
 
@@ -212,7 +217,9 @@
               (uplc-list-length outputs)
               (uplc-list-length reference-inputs))))
 
-  (define (programmable-token-violation-predicate context token-name)
+  (define (programmable-token-violation-predicate* context token-name
+                                                    observations
+                                                    collection-limits)
     (let* ((tx-info (data-field context 0))
            (inputs (builtin1 'unListData (data-field tx-info 0)))
            (reference-inputs (builtin1 'unListData (data-field tx-info 1)))
@@ -225,30 +232,88 @@
        (lambda (programmable-input-quantity
                 programmable-output-quantity
                 programmable-mint-quantity)
-         ;; This is intentionally a loose, bounded validity domain.  The
-         ;; context skeleton supplies ledger-shaped owners, proofs,
-         ;; withdrawals and reference inputs.  The `*-count` expressions only
-         ;; bound traversal size; every balance expression below is the amount
-         ;; returned by lookupCoin for the linked-list policy and TOKEN-NAME.
-         (and-all
-          (list
-           (int-less? (int-term 0) programmable-input-quantity)
-           (int-less-equal? programmable-input-quantity (int-term 20))
-           (int-less-equal? (int-term 0) programmable-mint-quantity)
-           (int-less-equal? programmable-mint-quantity (int-term 20))
-           (int-less-equal? (int-term 0) programmable-output-quantity)
-           (int-less-equal? programmable-output-quantity (int-term 40))
-           (int-less-equal? input-count (int-term 2))
-           (int-less-equal? output-count (int-term 2))
-           (int-less-equal? reference-input-count (int-term 3))
-           (int-equal?
-            (int-add programmable-input-quantity
-                     programmable-mint-quantity)
-            programmable-output-quantity)
-           ;; Negation of the requested quantity relation:
-           ;;   input quantity >= output quantity
-           (bool-not
-            (int-less-equal?
-             programmable-output-quantity
-             programmable-input-quantity))))))))
+         ;; Bind the three UPLC scan results once.  Repeating their syntax at
+         ;; every constraint would create distinct native recursive functions
+         ;; for semantically identical calls and hide Boolean complements from
+         ;; the expression-sharing pass.
+         (let* ((input-name "property_input_quantity")
+                (output-name "property_output_quantity")
+                (mint-name "property_mint_quantity")
+                (input-quantity (variable-term input-name))
+                (output-quantity (variable-term output-name))
+                (mint-quantity (variable-term mint-name))
+                (available-quantity
+                 (int-add input-quantity mint-quantity))
+                (conservation
+                 (int-equal? available-quantity
+                             output-quantity))
+                ;; Negation of the requested quantity relation:
+                ;;   input UTxO quantity >= output UTxO quantity
+                (violation
+                 (bool-not
+                  (int-less-equal?
+                   output-quantity input-quantity)))
+                (body
+                 (and-all
+                  (append
+                   (list
+                    (int-less? (int-term 0) input-quantity)
+                    (int-less-equal? input-quantity (int-term 20))
+                    (int-less-equal? (int-term 0) mint-quantity)
+                    (int-less-equal? mint-quantity (int-term 20))
+                    (int-less-equal? (int-term 0) output-quantity)
+                    (int-less-equal? output-quantity (int-term 40))
+                    (int-less-equal? input-count
+                                     (int-term (car collection-limits)))
+                    (int-less-equal? output-count
+                                     (int-term (cadr collection-limits)))
+                    (int-less-equal? reference-input-count
+                                     (int-term (caddr collection-limits)))
+                    violation)
+                   (if observations
+                       (list
+                        (int-equal? input-quantity (car observations))
+                        (int-equal? output-quantity (cadr observations))
+                        (int-equal? mint-quantity (caddr observations)))
+                       '())
+                   (list conservation)))))
+           ;; This is intentionally a loose, bounded validity domain.  The
+           ;; context skeleton supplies ledger-shaped owners, proofs,
+           ;; withdrawals and reference inputs.  The `*-count` expressions
+           ;; only bound traversal size; every balance expression below is the
+           ;; amount returned by lookupCoin for the linked-list policy and
+           ;; TOKEN-NAME.
+           (bind-term
+            input-name programmable-input-quantity
+            (bind-term
+             output-name programmable-output-quantity
+             (bind-term
+              mint-name programmable-mint-quantity body))))))))
+
+  (define programmable-token-violation-predicate
+    (case-lambda
+     ((context token-name)
+      (programmable-token-violation-predicate*
+       context token-name #f '(2 2 3)))
+     ((context token-name maximum-length)
+      (programmable-token-violation-predicate*
+       context token-name #f
+       (list maximum-length maximum-length maximum-length)))))
+
+  ;; Diagnostic form used by the fixture-free runner. The extra integers do
+  ;; not restrict the query: they are existential model aliases for the three
+  ;; quantities computed by the UPLC scans and lookupCoin calls.
+  (define programmable-token-violation-predicate/observed
+    (case-lambda
+     ((context token-name input-quantity output-quantity mint-quantity)
+      (programmable-token-violation-predicate*
+       context token-name
+       (list input-quantity output-quantity mint-quantity)
+       '(2 2 3)))
+     ((context token-name input-quantity output-quantity mint-quantity
+               maximum-length)
+      (programmable-token-violation-predicate*
+       context token-name
+       (list input-quantity output-quantity mint-quantity)
+       (list maximum-length maximum-length maximum-length)))))
 )

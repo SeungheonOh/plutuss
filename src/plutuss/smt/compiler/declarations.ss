@@ -10,7 +10,9 @@
    symbolic-declaration-value symbolic-declaration-assumptions
    symbolic-declaration-with-assumptions
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-   symbolic-data symbolic-value symbolic-constructor-tag
+   symbolic-data symbolic-data-shaped symbolic-data-list
+   symbolic-data-pair-list
+   symbolic-value symbolic-constructor-tag
    required-declaration-assumptions
    declarations->environment declaration-commands declaration-assumption-commands)
   (import (chezscheme)
@@ -67,6 +69,36 @@
        (sym-value-constant (sym-constant-data (smt-sym name)))
        (list (smt-app "data_valid" (list (smt-sym name)))))))
 
+  ;; Declare a Data input whose outer/schema shape is known to the compiler
+  ;; while all leaves referenced by EXPRESSION remain symbolic declarations.
+  ;; The checked input gate accepts this only with the exact equality and
+  ;; recursive validity assumptions generated here.
+  (define (symbolic-data-shaped external-name expression)
+    (unless (smt-expr? expression)
+      (assertion-violation
+       'symbolic-data-shaped "expected an SMT Data expression" expression))
+    (let ((name (smt-sanitize external-name)))
+      (make-symbolic-declaration
+       name 'data
+       (sym-value-constant (sym-constant-data expression))
+       (list
+        (smt-eq (smt-sym name) expression)
+        (smt-app "data_valid" (list expression))))))
+
+  (define (symbolic-data-list external-name)
+    (let ((name (smt-sanitize external-name)))
+      (make-symbolic-declaration
+       name 'data-list
+       (sym-value-constant (sym-constant-data-list (smt-sym name)))
+       (list (smt-app "dlist_valid" (list (smt-sym name)))))))
+
+  (define (symbolic-data-pair-list external-name)
+    (let ((name (smt-sanitize external-name)))
+      (make-symbolic-declaration
+       name 'data-pair-list
+       (sym-value-constant (sym-constant-pair-data-list (smt-sym name)))
+       (list (smt-app "dplist_valid" (list (smt-sym name)))))))
+
   (define (symbolic-value external-name)
     (let ((name (smt-sanitize external-name)))
       (make-symbolic-declaration
@@ -118,11 +150,30 @@
             (string=? (vector-ref (vector-ref (vector-ref value 1) 1) 1) name)
             (list (smt-app "ustring_valid" (list (smt-sym name))))))
       ((data)
+       (and
+        (eq? (sym-value-tag value) 'constant)
+        (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+        (let ((expression (vector-ref (vector-ref value 1) 1)))
+          (if (and (eq? (smt-expr-tag expression) 'sym)
+                   (string=? (vector-ref expression 1) name))
+              (list (smt-app "data_valid" (list (smt-sym name))))
+              (list
+               (smt-eq (smt-sym name) expression)
+               (smt-app "data_valid" (list expression)))))))
+      ((data-list)
        (and (eq? (sym-value-tag value) 'constant)
-            (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+            (eq? (sym-constant-tag (vector-ref value 1)) 'data-list)
             (eq? (smt-expr-tag (vector-ref (vector-ref value 1) 1)) 'sym)
-            (string=? (vector-ref (vector-ref (vector-ref value 1) 1) 1) name)
-            (list (smt-app "data_valid" (list (smt-sym name))))))
+            (string=? (vector-ref (vector-ref (vector-ref value 1) 1) 1)
+                      name)
+            (list (smt-app "dlist_valid" (list (smt-sym name))))))
+      ((data-pair-list)
+       (and (eq? (sym-value-tag value) 'constant)
+            (eq? (sym-constant-tag (vector-ref value 1)) 'pair-data-list)
+            (eq? (smt-expr-tag (vector-ref (vector-ref value 1) 1)) 'sym)
+            (string=? (vector-ref (vector-ref (vector-ref value 1) 1) 1)
+                      name)
+            (list (smt-app "dplist_valid" (list (smt-sym name))))))
       ((val)
        (and (eq? (sym-value-tag value) 'dynamic)
             (eq? (smt-expr-tag (vector-ref value 1)) 'sym)

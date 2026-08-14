@@ -55,15 +55,95 @@ production withdrawal validator succeeds
 and 0 < input_qty <= 20
 and 0 <= mint_qty <= 20
 and 0 <= output_qty <= 40
-and inputs <= 2 and outputs <= 2 and reference_inputs <= 3
+and 0 <= inputs_length <= MAX_LENGTH
+and 0 <= outputs_length <= MAX_LENGTH
+and 0 <= reference_inputs_length <= MAX_LENGTH
+and 0 <= datums_length <= MAX_LENGTH
 and input_qty + mint_qty = output_qty
 and output_qty > input_qty
 ```
 
-The real validator runs first in the same UPLC term. Call-by-value sequencing
-makes the Boolean violation reachable only on a successful validator path.
+`MAX_LENGTH` defaults to 20. These are upper bounds only: Z3 chooses each
+actual length independently anywhere in the range, including zero, and every
+collection element remains arbitrary `Data`.
 
-## Scope and expected logical result
+The combined UPLC term uses an equivalent lazy counterexample ordering:
+if the violation is true, run the real validator and return true only when it
+succeeds; otherwise return false. For a query whose expected result is true,
+this has exactly the same satisfying assignments as evaluating the validator
+first and then the violation. It lets the compiler discard the validator's
+decoder paths when the negative predicate is already contradictory.
+
+## Fixture-free universal query
+
+`symbolic-context` does not read either CBOR fixture. It constructs only the
+type-mandated outer Plutus V3
+`ScriptContext`/`TxInfo`/`TransferAct`/`Rewarding` constructor shell. It declares
+22 independent SMT components for the lists, maps, integers, byte strings, and
+opaque `Data` fields. The input, output, reference-input, proof, mint,
+withdrawal, datum, redeemer, vote, certificate, and proposal collections are
+recursive SMT datatypes with arbitrary elements.
+
+Four additional symbolic integers describe the collection lengths relevant to
+this experiment. They are constrained as follows (with analogous equations for
+outputs and reference inputs):
+
+```text
+tx_inputs_length = dlist_length(tx_inputs)
+0 <= tx_inputs_length <= MAX_LENGTH
+
+tx_datums_length = dplist_length(tx_datums)
+0 <= tx_datums_length <= MAX_LENGTH
+```
+
+Thus the main query has 28 declarations: 22 context components, four symbolic
+length aliases, the schema-shaped context value, and the symbolic token name.
+It does not allocate 20 slots and does not require any collection to contain
+exactly 20 elements.
+
+The universal implication is checked by asking Z3 for its counterexample:
+
+```text
+exists context, token_name.
+  schema_context(context)
+  and production_validator(context) succeeds
+  and loose_ledger_bounds_and_selected_asset_conservation(context, token_name)
+  and selected_output_quantity
+        > selected_input_quantity + selected_mint_quantity
+```
+
+Consequently, `unsat` proves the requested implication over this bounded loose
+validity domain; `sat` refutes it and provides a candidate model. This is an
+existential counterexample query rather than an explicit SMT `forall`, which is
+logically equivalent and generally easier for Z3.
+
+The loose validity predicate currently covers recursive-list bounds and
+conservation of the selected programmable asset. It does not yet encode the
+complete Cardano ledger transition rules or conservation of every other asset.
+Malformed inner values remain possible SMT inputs, but cannot witness the
+query unless the real production validator successfully decodes and accepts
+them.
+
+Applying a case alternative to a dynamically modeled constructor has a
+separate conservative 32-field frontier. Crossing it produces a compiler
+timeout outcome, never success. Every well-formed ledger constructor used by
+this schema is below that frontier (the largest fixed shell here is the
+16-field `TxInfo`).
+
+### Legacy fixed-shape diagnostic
+
+`symbolic-witness` is an executable intermediate experiment. It reads no CBOR
+fixture and retains no concrete transaction leaf values. It fixes the
+constructor tags and collection cardinalities to one ledger/protocol-shaped
+transfer family, then declares all 67 integer and byte-string leaves plus the
+queried token name symbolically. Three additional integer aliases expose the
+input, output, and mint quantities actually computed by UPLC in Z3's model.
+
+This mode is retained only as a compiler diagnostic. It is not the
+`symbolic-context` domain requested here and cannot establish the universal
+result.
+
+## Fixture regressions and expected logical result
 
 Two upstream-generated context families are used. Their complete Data shape,
 addresses, proofs, reference inputs, directory datum, withdrawals, signatures,
@@ -71,25 +151,31 @@ and non-selected assets remain concrete; selected token quantities and the
 queried token name are symbolic.
 
 - `positive-mint` starts from the upstream successful transfer with input 1,
-  mint 1, and output 2. The negated property is expected to be satisfiable.
-  This is a protocol-valid counterexample to the unrestricted statement:
-  authorized minting can make output exceed input.
+  mint 1, and output 2. It is a protocol-valid counterexample to the
+  unrestricted `output <= input` statement, so the negative query is expected
+  to be satisfiable.
 - `no-mint` starts from the upstream successful, ledger-shaped script-owner
-  transfer with input 4, mint 0, and output 4. Under the explicit selected-token
-  conservation predicate, `output > input` is expected to be unsatisfiable.
+  transfer with input 4, mint 0, and output 4. Under selected-asset
+  conservation, its negative query is expected to be unsatisfiable.
 
-This does **not** quantify over every possible `ScriptContext` tree. It proves
-or refutes the stated relation only in the fixture-shaped bounded families.
-A complete theorem needs a symbolic ledger-valid context generator (including
-all assets, credentials, maps, and arbitrary bounded list elements) and a
-separate argument that its validity predicate covers every intended context.
+These fixture cases are retained as fast regressions. They are not used by the
+`symbolic-context` query.
 
 ## Running
 
-Generate the pinned context fixtures with the upstream Haskell environment,
-then run the property compiler from the Plutuss repository root:
+Run the property compiler from the Plutuss repository root. The first two
+commands need the production script artifact but do not read a context
+fixture; only the later regression commands require generated fixtures.
 
 ```sh
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  symbolic-context native symbolic-token combined 250 20
+
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  symbolic-witness native symbolic-token combined 250
+
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss positive-mint native
 
@@ -107,6 +193,20 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
   chez --script cip-143-prop/run-property.ss positive-mint bounded
 ```
 
+The fifth argument overrides the CEK fuel (the default is `100000`). The sixth
+sets the inclusive collection-length upper bound (the default is `20`):
+
+```sh
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-property.ss \
+  symbolic-context native symbolic-token combined 250 20
+```
+
+Fuel is semantic scope, not merely a performance setting. A result at a lower
+fuel proves only the fuel-bounded query. The `scope` argument may be
+`combined`, `validator-only`, or `predicate-only` for bottleneck isolation;
+their `*-compile-only` variants stop before invoking Z3.
+
 Focused smoke commands:
 
 ```sh
@@ -118,9 +218,9 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib chez --script cip-143-prop/predicate-smok
 ## Native-recursion interpretation
 
 The pinned production artifact contains four direct Plutarch `pfix` shapes.
-Three are currently lambda-lifted to native recursive SMT definitions; one
-higher-order shape remains on the conservative bounded path. The property adds
-its own UPLC recursive input/output/count scans, all discovered automatically.
+Nested discovery turns them into six native bindings, including the helper
+scans inside an outer fixed point. The property adds its own UPLC recursive
+input/output/count scans, all discovered automatically.
 
 Native lowering emits each selected recursive body once with
 `define-funs-rec`. It still preserves Plutuss's public finite CEK-fuel contract:
@@ -137,5 +237,40 @@ an empirical result rather than a general guarantee. See the
 
 ## Measured result
 
-The concrete measurements for this checkout are recorded after the first
-upstream fixture generation in `RESULTS.md`.
+The requested unrestricted theorem cannot produce `unsat`: authorized positive
+minting gives a counterexample. A ground run of the complete production
+validator and negative predicate over the pinned upstream positive-mint context
+returned:
+
+```text
+recognized native recursion points: 11
+compiler ms: 49
+native UPLC groups/functions: 1/25
+SMT-LIB bytes: 363514
+solver ms: 60
+status: sat
+```
+
+The actual selected quantities are input 1, mint 1, and output 2. They satisfy
+selected-asset conservation (`1 + 1 = 2`), the full production withdrawal
+validator, and the searched violation (`2 > 1`). A second run that kept those
+three quantities and the token name symbolic also returned `sat`, with one
+model choosing input 12, mint 9, and output 21.
+
+The positive-mint context's collection lengths are all within the fixture-free
+query's `0..20` bounds, so enlarging the domain to arbitrary symbolic
+collections cannot turn this satisfiable subset into an `unsat` universal
+proof. The exact arbitrary-context combined query did compile all 11 recursion
+points to 25 native functions, but its non-recursive symbolic decoder produced
+89,348,937 bytes of SMT-LIB in 64.294 seconds. The overall run hit its
+120-second cap during Z3 solving at about 4.37 GB RSS. That timeout does not
+affect the concrete counterexample or make the universal property plausible.
+
+For comparison, the ground no-mint context (input 4, mint 0, output 4) returned
+`unsat` in 28 ms of solver time.
+
+The different statement `input_qty + mint_qty >= output_qty` is immediately
+implied by the experiment's selected-asset conservation assumption, but it is
+not the requested UTxO-input-versus-output property. Likewise, adding
+`mint_qty = 0` would make the requested inequality follow from conservation;
+that would be a valid narrower theorem, not a proof of the unrestricted one.

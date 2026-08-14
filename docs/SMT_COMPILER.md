@@ -219,6 +219,9 @@ constants. The facade exports these constructors:
 | `(symbolic-bytes name)` | `Bytes` | ByteString constant | `bytes_valid` |
 | `(symbolic-string name)` | `UString` | String constant | `ustring_valid` |
 | `(symbolic-data name)` | `Data` | Data constant | `data_valid` |
+| `(symbolic-data-shaped name expression)` | `Data` | Data constant represented by a structural SMT `Data` expression | equality to `expression` and `data_valid` |
+| `(symbolic-data-list name)` | `DataList` | UPLC `List Data` constant | `dlist_valid` |
+| `(symbolic-data-pair-list name)` | `DataPairList` | UPLC `List (Pair Data Data)` constant | `dplist_valid` |
 | `(symbolic-value name)` | `Val` | Any modeled first-order CEK value | `val_valid` |
 | `(symbolic-constructor-tag name)` | `Int` | A constructor with that symbolic tag and no fields | tag is nonnegative |
 | `(symbolic-constructor-tag name fields)` | `Int` | A constructor with that symbolic tag and fixed symbolic-value fields | tag is nonnegative |
@@ -242,6 +245,14 @@ field lists is an advanced lower-level use of `(plutuss smt compiler value)`.
 `symbolic-value` is useful when the input may have several first-order runtime
 shapes, such as an integer, list, pair, data value, array, or constructor. It
 does not turn closures or delayed computations into first-order SMT data.
+
+`symbolic-data-shaped` is intended for schema-known values such as a Plutus
+`ScriptContext`: callers construct its fixed `DConstr`/`DList`/`DMap` shell
+with the structural expressions from `(plutuss smt syntax)`, while leaves and
+recursive collections remain separate declarations. The checked boundary
+requires the expression to be total, well-sorted, renderer-safe, and tied to
+the declared `Data` constant by the generated equality. It cannot be used to
+inject raw SMT text or bypass recursive `Data` validity.
 
 ### Additional declaration assumptions
 

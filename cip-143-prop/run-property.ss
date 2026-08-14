@@ -5,13 +5,21 @@
 ;;;     chez --script cip-143-prop/run-property.ss no-mint native
 ;;;   CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 ;;;     chez --script cip-143-prop/run-property.ss positive-mint bounded
+;;;   CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+;;;     chez --script cip-143-prop/run-property.ss symbolic-context native
+;;;   CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+;;;     chez --script cip-143-prop/run-property.ss \
+;;;       symbolic-witness native symbolic-token combined 250
+;;; Optional trailing arguments are TOKEN-MODE, SCOPE, CEK-FUEL, and MAX-LENGTH.
 (import (chezscheme)
         (plutuss)
         (plutuss smt syntax)
         (prefix (plutuss smt compiler recursion) recursion:)
         (cip143 artifact)
         (cip143 context)
-        (cip143 predicate))
+        (cip143 predicate)
+        (prefix (cip143 symbolic-context) arbitrary:)
+        (prefix (cip143 bounded-symbolic-context) bounded:))
 
 (z3-command "z3 -T:90 -smt2 -in")
 
@@ -30,6 +38,14 @@
 (define (delay term) (vector 'delay term))
 (define (force term) (vector 'force term))
 (define (data-constant datum) (vector 'con (cons 'data datum)))
+(define (bool-constant value) (vector 'con (cons 'bool value)))
+(define (lazy-if-term condition yes no)
+  (force
+   (app
+    (app
+     (app (force (vector 'builtin "ifThenElse")) condition)
+     (delay yes))
+    (delay no))))
 
 (define canonical-hoisted-fix
   (let ((half
@@ -90,8 +106,44 @@
      (path-under-context-tx-info-field? path field-index))
    paths))
 
-(define (case-components case-name token-mode)
-  (let* ((datum (read-cbor-hex-data (fixture-path case-name)))
+(define (case-components case-name token-mode maximum-length)
+  (if (memq case-name '(symbolic-context symbolic-witness))
+      (let* ((arbitrary? (eq? case-name 'symbolic-context))
+             (context-declarations
+              (if arbitrary?
+                (arbitrary:length-bounded-symbolic-script-context-declarations
+                 maximum-length)
+                (bounded:bounded-symbolic-script-context-declarations)))
+             (observation-declarations
+              (if arbitrary?
+                  '()
+                  (list (symbolic-integer "observed_input_qty")
+                        (symbolic-integer "observed_output_qty")
+                        (symbolic-integer "observed_mint_qty"))))
+             (first-observation-index (+ (length context-declarations) 1)))
+        ;; A satisfying model is a schema-typed ScriptContext accepted by the
+        ;; production validator for which selected output exceeds input plus
+        ;; mint. In the arbitrary query, four explicit length variables are
+        ;; equal to the recursive collection lengths and range from zero to
+        ;; MAXIMUM-LENGTH; neither cardinality nor element values are fixed.
+        ;; The legacy fixed-shape witness's three trailing declarations merely
+        ;; expose UPLC-computed quantities in Z3's model.
+        (values
+         #f '()
+         (append context-declarations observation-declarations)
+         (if arbitrary?
+             (arbitrary:length-bounded-symbolic-script-context-term)
+             (bounded:bounded-symbolic-script-context-term))
+         (if arbitrary?
+             (arbitrary:length-bounded-symbolic-token-name-term)
+             (bounded:bounded-symbolic-token-name-term))
+         (and
+          (not arbitrary?)
+          (list (smt-parameter first-observation-index)
+                (smt-parameter (+ first-observation-index 1))
+                (smt-parameter (+ first-observation-index 2))))
+         (and arbitrary? maximum-length)))
+      (let* ((datum (read-cbor-hex-data (fixture-path case-name)))
          (paths
           (find-asset-quantity-paths
            datum fixture-programmable-currency fixture-programmable-token))
@@ -152,30 +204,55 @@
               ((ground rebuilt-ground)
                (vector 'con
                        (cons 'bytestring fixture-programmable-token))))))
-      (values datum paths declarations context-template
-              token-name-parameter))))
+        (values datum paths declarations context-template
+                token-name-parameter #f #f)))))
 
-(define (query-term context-template token-name scope)
+(define (query-term context-template token-name observations
+                    collection-limit scope)
   (let* ((program (cdr (text-envelope-program production-script-path)))
          (params (data-constant (list 'B protocol-params-currency)))
          (context-variable (var "context"))
          (validator-call
           (app (app program params) context-variable))
          (violation
-          (programmable-token-violation-predicate
-           context-variable token-name)))
+          (cond
+           ((and observations collection-limit)
+            (programmable-token-violation-predicate/observed
+             context-variable token-name
+             (car observations) (cadr observations) (caddr observations)
+             collection-limit))
+           (observations
+            (programmable-token-violation-predicate/observed
+             context-variable token-name
+             (car observations) (cadr observations) (caddr observations)))
+           (collection-limit
+            (programmable-token-violation-predicate
+             context-variable token-name collection-limit))
+           (else
+            (programmable-token-violation-predicate
+             context-variable token-name)))))
     (app
      (lam "context"
           (case scope
-            ((combined)
-             ;; Call-by-value sequencing: the Boolean violation witness is
-             ;; reachable only after the real withdrawal validator succeeds.
-             (app (lam "validator_result" violation) validator-call))
-            ((validator-only)
+            ((combined compile-only)
+             ;; For a query that expects Boolean true, this is equivalent to
+             ;; sequencing the validator first: true is reachable exactly when
+             ;; the violation is true and the production validator succeeds.
+             ;; Putting the negative-space predicate in control position lets
+             ;; the compiler discard the validator call when the loose ledger
+             ;; constraints already make that space empty.  Recursion
+             ;; discovery still sees and natively compiles every fixpoint in
+             ;; the complete production UPLC term.
+             (lazy-if-term
+              violation
+              (app (lam "validator_result" (bool-constant #t))
+                   validator-call)
+              (bool-constant #f)))
+            ((validator-only validator-compile-only)
              (app (lam "validator_result"
-                       (vector 'con (cons 'bool #t)))
+                       (bool-constant #t))
                   validator-call))
-            ((predicate-only) violation)
+            ((predicate-only predicate-compile-only) violation)
             (else (error 'query-term "unknown query scope" scope))))
      context-template)))
 
@@ -213,33 +290,67 @@
             (else (loop (+ index 1)))))))
 
 (define (print-model-value model name)
-  (let ((index (string-index-from model (string-append "(define-fun " name) 0)))
+  (let* ((rendered-name (smt-sanitize name))
+         (index
+          (string-index-from
+           model (string-append "(define-fun " rendered-name " ()") 0)))
     (when index
       (let ((end (min (string-length model) (+ index 160))))
         (printf "model ~a: ~a\n" name (substring model index end))))))
 
-(define (run case-name mode token-mode scope)
+(define (run case-name mode token-mode scope fuel maximum-length)
   (call-with-values
-   (lambda () (case-components case-name token-mode))
-   (lambda (datum paths declarations context-template token-name)
-     (printf "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\n"
-             case-name mode token-mode scope)
-     (printf "fixture CBOR bytes: ~a\n"
-             (bytevector-length (cbor-encode datum)))
-     (printf "linked-list currency extracted by UPLC: ~a\n"
-             (pretty-term
-              (uplc-eval
-               (transfer-directory-currency-symbol
-                (data-constant datum)))))
-     (for-each
-      (lambda (path)
-        (printf "selected-token quantity ~a = ~a\n"
-                (data-path->string path) (cadr (data-ref-path datum path))))
-     paths)
+   (lambda () (case-components case-name token-mode maximum-length))
+   (lambda (datum paths declarations context-template token-name observations
+                  collection-limit)
+     (printf
+      "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nmaximum collection length: ~a\n"
+      case-name mode token-mode scope fuel maximum-length)
+     (if datum
+         (begin
+           (printf "fixture CBOR bytes: ~a\n"
+                   (bytevector-length (cbor-encode datum)))
+           (printf "linked-list currency extracted by UPLC: ~a\n"
+                   (pretty-term
+                    (uplc-eval
+                     (transfer-directory-currency-symbol
+                      (data-constant datum)))))
+           (for-each
+            (lambda (path)
+              (printf "selected-token quantity ~a = ~a\n"
+                      (data-path->string path)
+                      (cadr (data-ref-path datum path))))
+            paths))
+         (printf
+          (string-append
+           "context source: schema-typed symbolic ScriptContext (no fixture)\n"
+           (case case-name
+             ((symbolic-context)
+              (string-append
+               "symbolic inputs: arbitrary recursive collections + four "
+               "symbolic lengths + context shell + token name\n"
+               "collection cardinalities: independently chosen from 0 "
+               "through the maximum (upper bound only; not fixed)\n"))
+             (else
+              "symbolic inputs: 67 fixed-shape leaves + context shell + token name\n"))
+           (case scope
+             ((combined compile-only)
+              (string-append
+               "query meaning: validator succeeds AND bounded loose validity "
+               "AND output UTxO quantity > input UTxO quantity\n"))
+             ((validator-only validator-compile-only)
+              "query meaning: validator succeeds\n")
+             ((predicate-only predicate-compile-only)
+              (string-append
+               "query meaning: bounded loose validity AND output UTxO "
+               "quantity > input UTxO quantity\n"))
+             (else "")))))
      (flush-output-port (current-output-port))
      (printf "building combined UPLC term...\n")
      (flush-output-port (current-output-port))
-     (let* ((source (query-term context-template token-name scope))
+     (let* ((source
+             (query-term context-template token-name observations
+                         collection-limit scope))
             (_built
              (begin
                (printf "combined UPLC term built; normalizing...\n")
@@ -248,18 +359,25 @@
             (normalized (smt-normalize-flat-term source))
             (normalize-ms (- (real-time) normalize-start)))
        (unless normalized (error 'run-property "UPLC normalization failed"))
+       (printf "normalization ms: ~a\n" normalize-ms)
+       (flush-output-port (current-output-port))
        (let* ((prepared
                (case mode
                  ((native) normalized)
                  ((bounded) (mask-native-recursion normalized))
                  (else (error 'run-property "unknown mode" mode))))
+              (recognize-start (real-time))
               (recognized (native-binding-count prepared))
+              (recognize-ms (- (real-time) recognize-start))
               (compile-start (real-time))
-              (compiled
-               (compile-bool-true 100000 declarations prepared))
+              (_recognized
+               (begin
+                 (printf "recognized native recursion points: ~a (~a ms)\n"
+                         recognized recognize-ms)
+                 (printf "compiling symbolic query...\n")
+                 (flush-output-port (current-output-port))))
+              (compiled (compile-bool-true fuel declarations prepared))
               (compile-ms (- (real-time) compile-start)))
-         (printf "normalization ms: ~a\n" normalize-ms)
-         (printf "recognized native recursion points: ~a\n" recognized)
          (printf "compiler ms: ~a\n" compile-ms)
          (unless compiled
            (printf "compile result: rejected/unresolved\n")
@@ -270,17 +388,43 @@
             (printf "native UPLC groups/functions: ~a/~a\n" groups functions)))
          (printf "SMT-LIB bytes: ~a\n"
                  (string-length (compiled-query-smtlib compiled)))
+         (let* ((script-copy (compiled-query-script-copy compiled))
+                (assertions (smt-script-assertions script-copy))
+                ;; Declaration assumptions precede the single grouped query
+                ;; assertion, so inspect the last assertion in the script.
+                (assertion
+                 (and (pair? assertions) (car (reverse assertions)))))
+           (printf "top-level assertion: ~a~a\n"
+                   (and assertion (smt-expr-tag assertion))
+                   (if (and assertion
+                            (eq? (smt-expr-tag assertion) 'app))
+                       (string-append "/" (vector-ref assertion 1))
+                       ""))
+           (printf "top-level assertion simplifies to false: ~a\n"
+                   (and assertion
+                        (smt-false? (smt-simplify-bool assertion)))))
          (flush-output-port (current-output-port))
-         (let* ((solve-start (real-time))
-                (result (solve-compiled-query compiled))
-                (solve-ms (- (real-time) solve-start)))
-           (printf "solver ms: ~a\n" solve-ms)
-           (printf "status: ~a\n" (and result (z3-result-status result)))
-           (when (and result (eq? (z3-result-status result) 'sat))
-             (let ((model (z3-result-model-output result)))
-               (for-each (lambda (name) (print-model-value model name))
-                         '("input_qty" "output_qty" "mint_qty"
-                           "token_name"))))))))))
+         (if (memq scope
+                   '(compile-only validator-compile-only
+                                  predicate-compile-only))
+             (printf "solver: skipped (compile-only scope)\n")
+             (let* ((solve-start (real-time))
+                    (result (solve-compiled-query compiled))
+                    (solve-ms (- (real-time) solve-start)))
+               (printf "solver ms: ~a\n" solve-ms)
+               (printf "status: ~a\n" (and result (z3-result-status result)))
+               (when (and result (eq? (z3-result-status result) 'sat))
+                 (let ((model (z3-result-model-output result)))
+                   (for-each (lambda (name) (print-model-value model name))
+                             '("input_qty" "output_qty" "mint_qty"
+                               "observed_input_qty"
+                               "observed_output_qty"
+                               "observed_mint_qty"
+                               "tx_inputs_length"
+                               "tx_reference_inputs_length"
+                               "tx_outputs_length"
+                               "tx_datums_length"
+                               "token_name")))))))))))
 
 (let* ((arguments (cdr (command-line)))
        (case-name
@@ -297,7 +441,26 @@
         (if (and (pair? arguments) (pair? (cdr arguments))
                  (pair? (cddr arguments)) (pair? (cdddr arguments)))
             (string->symbol (cadddr arguments))
-            'combined)))
+            'combined))
+       (fuel
+        (if (and (pair? arguments) (pair? (cdr arguments))
+                 (pair? (cddr arguments)) (pair? (cdddr arguments))
+                 (pair? (cddddr arguments)))
+            (let ((parsed (string->number (car (cddddr arguments)))))
+              (unless (and parsed (integer? parsed) (exact? parsed)
+                           (>= parsed 0))
+                (error 'run-property "fuel must be a nonnegative integer"))
+              parsed)
+            100000))
+       (maximum-length
+        (if (>= (length arguments) 6)
+            (let ((parsed (string->number (list-ref arguments 5))))
+              (unless (and parsed (integer? parsed) (exact? parsed)
+                           (>= parsed 0) (<= parsed 100))
+                (error 'run-property
+                       "maximum length must be an integer from 0 through 100"))
+              parsed)
+            20)))
   (unless (and case-name mode)
     (error 'run-property "expected CASE and MODE arguments"))
-  (run case-name mode token-mode scope))
+  (run case-name mode token-mode scope fuel maximum-length))

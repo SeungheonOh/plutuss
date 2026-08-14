@@ -14,7 +14,9 @@
    smt-normalize-flat-query
    ;; symbolic declarations
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-   symbolic-data symbolic-value symbolic-constructor-tag
+   symbolic-data symbolic-data-shaped symbolic-data-list
+   symbolic-data-pair-list
+   symbolic-value symbolic-constructor-tag
    symbolic-declaration? symbolic-declaration-name symbolic-declaration-sort
    symbolic-declaration-value symbolic-declaration-assumptions
    symbolic-declaration-with-assumptions

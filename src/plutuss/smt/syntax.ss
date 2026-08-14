@@ -9,6 +9,8 @@
    smt-sym smt-int smt-bytes smt-data-lit smt-data-list-lit
    smt-data-pair-list-lit smt-const-list-lit smt-bool smt-string
    smt-app smt-ite smt-let smt-expr-tag smt-expr?
+   call-with-smt-expression-sharing
+   smt-known-val-constructors
    ;; exact CEK constants carried by ValList literals
    exact-const-integer exact-const-bytes exact-const-string
    exact-const-unit exact-const-bool exact-const-list
@@ -43,17 +45,206 @@
 
   ;;; ---- Expression data -------------------------------------------------
 
+  ;; Symbolic evaluation repeatedly joins the same path/value expressions.
+  ;; Keep those compiler-created nodes as a DAG for the duration of one
+  ;; evaluation. The cache is dynamically scoped, so public syntax values are
+  ;; never retained across compiler calls and caller mutation cannot poison a
+  ;; later compilation.
+  (define-record-type
+    (expression-sharing-cache make-expression-sharing-cache
+                              expression-sharing-cache?)
+    (fields
+     (immutable symbols expression-sharing-cache-symbols)
+     (immutable integers expression-sharing-cache-integers)
+     (immutable applications expression-sharing-cache-applications)
+     (immutable conditionals expression-sharing-cache-conditionals)
+     (immutable lets expression-sharing-cache-lets)
+     (immutable val-constructors expression-sharing-cache-val-constructors)
+     (immutable val-list-heads expression-sharing-cache-val-list-heads)))
+
+  (define current-expression-sharing-cache (make-parameter #f))
+
+  (define (fresh-expression-sharing-cache)
+    (make-expression-sharing-cache
+     (make-hashtable string-hash string=?)
+     (make-eqv-hashtable)
+     (make-hashtable string-hash string=?)
+     (make-eq-hashtable)
+     (make-hashtable string-hash string=?)
+     (make-eq-hashtable)
+     (make-eq-hashtable)))
+
+  (define (call-with-smt-expression-sharing thunk)
+    (unless (procedure? thunk)
+      (assertion-violation
+       'call-with-smt-expression-sharing "expected a procedure" thunk))
+    (if (current-expression-sharing-cache)
+        (thunk)
+        (parameterize
+            ((current-expression-sharing-cache
+              (fresh-expression-sharing-cache)))
+          (thunk))))
+
+  (define (intern-atom table key make)
+    (or (hashtable-ref table key #f)
+        (let ((result (make)))
+          (hashtable-set! table key result)
+          result)))
+
+  ;; A trie keyed by child identity avoids hashing an already-large
+  ;; expression structurally. Atom interning below makes equal symbolic names
+  ;; and integers share identity before they become application children.
+  (define (intern-expression-arguments table arguments make)
+    (let loop ((current table) (remaining arguments))
+      (let ((argument (car remaining)))
+        (if (null? (cdr remaining))
+            (or (hashtable-ref current argument #f)
+                (let ((result (make)))
+                  (hashtable-set! current argument result)
+                  result))
+            (let ((next
+                   (or (hashtable-ref current argument #f)
+                       (let ((fresh (make-eq-hashtable)))
+                         (hashtable-set! current argument fresh)
+                         fresh))))
+              (loop next (cdr remaining)))))))
+
+  (define (intern-application name arguments make)
+    (let* ((cache (current-expression-sharing-cache))
+           (by-name (expression-sharing-cache-applications cache))
+           (by-arity
+            (or (hashtable-ref by-name name #f)
+                (let ((fresh (make-eqv-hashtable)))
+                  (hashtable-set! by-name name fresh)
+                  fresh)))
+           (arity (length arguments)))
+      (if (= arity 0)
+          (or (hashtable-ref by-arity 0 #f)
+              (let ((result (make)))
+                (hashtable-set! by-arity 0 result)
+                result))
+          (let ((root
+                 (or (hashtable-ref by-arity arity #f)
+                     (let ((fresh (make-eq-hashtable)))
+                       (hashtable-set! by-arity arity fresh)
+                       fresh))))
+            (intern-expression-arguments root arguments make)))))
+
+  (define expression-shape-missing (list 'expression-shape-missing))
+
+  (define (known-shape table expression)
+    (let ((value (hashtable-ref table expression expression-shape-missing)))
+      (and (not (eq? value expression-shape-missing)) value)))
+
+  (define (known-shape-union left right)
+    (and left right
+         (fold-left
+          (lambda (result constructor)
+            (if (member constructor result)
+                result
+                (cons constructor result)))
+          left right)))
+
+  (define (smt-known-val-constructors expression)
+    (let ((cache (current-expression-sharing-cache)))
+      (and cache
+           (known-shape
+            (expression-sharing-cache-val-constructors cache)
+            expression))))
+
+  (define (known-val-list-heads expression)
+    (let ((cache (current-expression-sharing-cache)))
+      (and cache
+           (known-shape
+            (expression-sharing-cache-val-list-heads cache) expression))))
+
+  (define (record-known-shape! table expression shape)
+    (when shape (hashtable-set! table expression shape)))
+
+  (define (exact-constant-val-constructor constant)
+    (and (exact-const? constant)
+         (case (exact-const-tag constant)
+           ((integer) "VInt") ((bytestring) "VBytes")
+           ((string) "VString") ((bool) "VBool") ((unit) "VUnit")
+           ((const-list) "VList") ((data-list) "VDataList")
+           ((pair-data-list) "VPairDataList") ((pair) "VPair")
+           ((pair-data) "VPairData") ((data) "VData")
+           ((array) "VArray") ((g1) "VG1") ((g2) "VG2")
+           ((ml) "VMlResult")
+           (else #f))))
+
+  (define val-constructor-applications
+    '("VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
+      "VDataList" "VPairDataList" "VPair" "VPairData" "VData"
+      "VArray" "VG1" "VG2" "VMlResult" "VConstr"))
+
+  (define (record-application-shape! name arguments result)
+    (let ((cache (current-expression-sharing-cache)))
+      (when cache
+        (cond
+         ((member name val-constructor-applications)
+          (record-known-shape!
+           (expression-sharing-cache-val-constructors cache)
+           result (list name)))
+         ((and (string=? name "VCons") (= (length arguments) 2))
+          (record-known-shape!
+           (expression-sharing-cache-val-list-heads cache)
+           result (smt-known-val-constructors (car arguments))))
+         ((and (string=? name "VNil") (null? arguments))
+          (record-known-shape!
+           (expression-sharing-cache-val-list-heads cache) result '()))
+         ((and (string=? name "vhead") (= (length arguments) 1))
+          (record-known-shape!
+           (expression-sharing-cache-val-constructors cache)
+           result (known-val-list-heads (car arguments))))))))
+
+  (define (record-conditional-shape! result yes no)
+    (let ((cache (current-expression-sharing-cache)))
+      (when cache
+        (record-known-shape!
+         (expression-sharing-cache-val-constructors cache) result
+         (known-shape-union
+          (smt-known-val-constructors yes)
+          (smt-known-val-constructors no)))
+        (record-known-shape!
+         (expression-sharing-cache-val-list-heads cache) result
+         (known-shape-union
+          (known-val-list-heads yes) (known-val-list-heads no))))))
+
   ;; Chez vectors are mutable by default.  These values cross library
   ;; boundaries, and several compiler-owned constants are shared.  Immutable
   ;; outer nodes prevent a caller from changing, for example, `smt-false`
   ;; into true before a checked compilation starts.
-  (define (smt-sym name)                  (immutable-vector 'sym name))
-  (define (smt-int value)                 (immutable-vector 'int value))
+  (define (smt-sym name)
+    (let ((cache (current-expression-sharing-cache)))
+      (if cache
+          (intern-atom
+           (expression-sharing-cache-symbols cache) name
+           (lambda () (immutable-vector 'sym name)))
+          (immutable-vector 'sym name))))
+  (define (smt-int value)
+    (let ((cache (current-expression-sharing-cache)))
+      (if cache
+          (intern-atom
+           (expression-sharing-cache-integers cache) value
+           (lambda () (immutable-vector 'int value)))
+          (immutable-vector 'int value))))
   (define (smt-bytes value)               (immutable-vector 'bytes value))
   (define (smt-data-lit value)            (immutable-vector 'data-lit value))
   (define (smt-data-list-lit value)       (immutable-vector 'data-list-lit value))
   (define (smt-data-pair-list-lit value)  (immutable-vector 'data-pair-list-lit value))
-  (define (smt-const-list-lit value)      (immutable-vector 'const-list-lit value))
+  (define (smt-const-list-lit value)
+    (let ((result (immutable-vector 'const-list-lit value))
+          (cache (current-expression-sharing-cache)))
+      (when cache
+        (record-known-shape!
+         (expression-sharing-cache-val-list-heads cache) result
+         (if (null? value)
+             '()
+             (let ((constructor
+                    (exact-constant-val-constructor (car value))))
+               (and constructor (list constructor))))))
+      result))
   (define (smt-bool value)                (immutable-vector 'bool value))
   (define (smt-string value)              (immutable-vector 'string value))
   (define (literal-expression? expression tag)
@@ -198,12 +389,44 @@
        ((and (string=? name "dataBytes") (= (length arguments) 1)
              (literal-data-kind first 'B))
         (immutable-vector 'bytes (cadr (literal-data-kind first 'B))))
-       (else (immutable-vector 'app name arguments)))))
-  (define (smt-ite condition yes no)      (immutable-vector 'ite condition yes no))
+       (else
+        (let* ((cache (current-expression-sharing-cache))
+               (result
+                (if cache
+                    (intern-application
+                     name arguments
+                     (lambda () (immutable-vector 'app name arguments)))
+                    (immutable-vector 'app name arguments))))
+          (record-application-shape! name arguments result)
+          result)))))
+  (define (smt-ite condition yes no)
+    (let* ((cache (current-expression-sharing-cache))
+           (result
+            (if cache
+                (intern-expression-arguments
+                 (expression-sharing-cache-conditionals cache)
+                 (list condition yes no)
+                 (lambda () (immutable-vector 'ite condition yes no)))
+                (immutable-vector 'ite condition yes no))))
+      (record-conditional-shape! result yes no)
+      result))
   ;; A single structural SMT let is sufficient for compiler-owned local CSE.
   ;; Keeping it in the IR (rather than rendering an opaque fragment) lets the
   ;; checked output boundary validate its binder, value, body, and sort.
-  (define (smt-let name value body)        (immutable-vector 'let name value body))
+  (define (smt-let name value body)
+    (let ((cache (current-expression-sharing-cache)))
+      (if cache
+          (let ((root
+                 (or (hashtable-ref
+                      (expression-sharing-cache-lets cache) name #f)
+                     (let ((fresh (make-eq-hashtable)))
+                       (hashtable-set!
+                        (expression-sharing-cache-lets cache) name fresh)
+                       fresh))))
+            (intern-expression-arguments
+             root (list value body)
+             (lambda () (immutable-vector 'let name value body))))
+          (immutable-vector 'let name value body))))
 
   ;; A ValList contains complete CEK Const values, not values interpreted
   ;; through a homogeneous source annotation.  Keeping the constructor tag at
@@ -550,23 +773,38 @@
           (else (smt-ite condition yes no))))
 
   (define (smt-simplify-bool expression)
-    (cond
-     ((exact-app? expression "not" 1)
-      (smt-smart-not (smt-simplify-bool (car (vector-ref expression 2)))))
-     ((exact-app? expression "and" 2)
-      (smt-smart-and
-       (smt-simplify-bool (car (vector-ref expression 2)))
-       (smt-simplify-bool (cadr (vector-ref expression 2)))))
-     ((exact-app? expression "or" 2)
-      (smt-smart-or
-       (smt-simplify-bool (car (vector-ref expression 2)))
-       (smt-simplify-bool (cadr (vector-ref expression 2)))))
-     ((and (smt-expr? expression) (eq? (vector-ref expression 0) 'ite))
-      (smt-smart-ite
-       (smt-simplify-bool (vector-ref expression 1))
-       (smt-simplify-bool (vector-ref expression 2))
-       (smt-simplify-bool (vector-ref expression 3))))
-     (else expression)))
+    ;; Compiler expressions are hash-consed DAGs.  A plain recursive walk
+    ;; revisits a shared path once per incoming edge and can therefore take
+    ;; exponential time on the joins produced by symbolic evaluation.
+    (let ((cache (make-eq-hashtable))
+          (missing (list 'smt-simplify-bool-missing)))
+      (define (simplify current)
+        (let ((cached (hashtable-ref cache current missing)))
+          (if (not (eq? cached missing))
+              cached
+              (let ((result
+                     (cond
+                      ((exact-app? current "not" 1)
+                       (smt-smart-not
+                        (simplify (car (vector-ref current 2)))))
+                      ((exact-app? current "and" 2)
+                       (smt-smart-and
+                        (simplify (car (vector-ref current 2)))
+                        (simplify (cadr (vector-ref current 2)))))
+                      ((exact-app? current "or" 2)
+                       (smt-smart-or
+                        (simplify (car (vector-ref current 2)))
+                        (simplify (cadr (vector-ref current 2)))))
+                      ((and (smt-expr? current)
+                            (eq? (vector-ref current 0) 'ite))
+                       (smt-smart-ite
+                        (simplify (vector-ref current 1))
+                        (simplify (vector-ref current 2))
+                        (simplify (vector-ref current 3))))
+                      (else current))))
+                (hashtable-set! cache current result)
+                result))))
+      (simplify expression)))
 
   ;;; ---- Sorts and external names ----------------------------------------
 

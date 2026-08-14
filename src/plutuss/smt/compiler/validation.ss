@@ -381,7 +381,7 @@
         (member name '("(as seq.empty Bytes)" "(as seq.empty UString)"
                        "g1_default" "g2_default" "ml_default"))))
 
-  (define (expression-shape-valid-core? fuel expression)
+  (define (expression-shape-valid-core/raw? fuel expression)
     (and (> fuel 0) (vector? expression) (> (vector-length expression) 0)
          (case (vector-ref expression 0)
            ((sym)
@@ -445,7 +445,35 @@
                   (- fuel 1) (vector-ref expression 3))))
            (else #f))))
 
-  (define (expression-renderer-safe-core? expression)
+  (define current-expression-shape-cache (make-parameter #f))
+  (define expression-shape-cache-missing
+    (list 'expression-shape-cache-missing))
+  (define (expression-shape-valid-core? fuel expression)
+    ;; Accepted generated expressions are immutable DAGs.  Shape validation
+    ;; must not treat sharing as duplication. Cache by both node identity and
+    ;; remaining validation fuel because the same node can occur at different
+    ;; depths and the depth limit is part of the checked boundary.
+    (let ((cache (current-expression-shape-cache)))
+      (if cache
+          (let* ((by-fuel
+                  (or (hashtable-ref cache expression #f)
+                      (let ((fresh (make-eqv-hashtable)))
+                        (hashtable-set! cache expression fresh)
+                        fresh)))
+                 (cached
+                  (hashtable-ref
+                   by-fuel fuel expression-shape-cache-missing)))
+            (if (not (eq? cached expression-shape-cache-missing))
+                cached
+                (let ((result
+                       (expression-shape-valid-core/raw? fuel expression)))
+                  (hashtable-set! by-fuel fuel result)
+                  result)))
+          (parameterize
+              ((current-expression-shape-cache (make-eq-hashtable)))
+            (expression-shape-valid-core? fuel expression)))))
+
+  (define (expression-renderer-safe-core/raw? expression)
     (case (smt-expr-tag expression)
       ((sym) (and (symbol-atom-renderer-safe? (vector-ref expression 1)) #t))
       ((int bytes data-lit data-list-lit data-pair-list-lit const-list-lit
@@ -466,6 +494,25 @@
             (expression-renderer-safe-core? (vector-ref expression 2))
             (expression-renderer-safe-core? (vector-ref expression 3))))
       (else #f)))
+
+  (define current-expression-renderer-cache (make-parameter #f))
+  (define expression-renderer-cache-missing
+    (list 'expression-renderer-cache-missing))
+  (define (expression-renderer-safe-core? expression)
+    (let ((cache (current-expression-renderer-cache)))
+      (if cache
+          (let ((cached
+                 (hashtable-ref
+                  cache expression expression-renderer-cache-missing)))
+            (if (not (eq? cached expression-renderer-cache-missing))
+                cached
+                (let ((result
+                       (expression-renderer-safe-core/raw? expression)))
+                  (hashtable-set! cache expression result)
+                  result)))
+          (parameterize
+              ((current-expression-renderer-cache (make-eq-hashtable)))
+            (expression-renderer-safe-core? expression)))))
 
   (define (expression-renderer-safe? expression)
     (and (datum-acyclic? expression)
@@ -657,8 +704,8 @@
                  signatures)))
       (and found (caddr found))))
 
-  (define (expression-sort-core declarations local-symbols signatures
-                                expression)
+  (define (expression-sort-core/uncached declarations local-symbols signatures
+                                         expression)
     (case (smt-expr-tag expression)
       ((sym)
        (let ((name (vector-ref expression 1)))
@@ -723,6 +770,39 @@
                      (and sort
                           (loop (cdr remaining) (cons sort sorts)))))))))
       (else #f)))
+
+  ;; The dynamic cache is scoped to one declarations/signatures environment.
+  ;; A nested table per local-symbol list preserves lexical `let` scopes.
+  (define current-expression-sort-cache (make-parameter #f))
+  (define expression-sort-cache-missing
+    (list 'expression-sort-cache-missing))
+  (define (expression-sort-core declarations local-symbols signatures
+                                expression)
+    (let ((state (current-expression-sort-cache)))
+      (if (and state
+               (eq? declarations (vector-ref state 0))
+               (eq? signatures (vector-ref state 1)))
+          (let* ((table (vector-ref state 2))
+                 (by-scope
+                  (or (hashtable-ref table expression #f)
+                      (let ((fresh (make-eq-hashtable)))
+                        (hashtable-set! table expression fresh)
+                        fresh)))
+                 (cached
+                  (hashtable-ref
+                   by-scope local-symbols expression-sort-cache-missing)))
+            (if (not (eq? cached expression-sort-cache-missing))
+                cached
+                (let ((result
+                       (expression-sort-core/uncached
+                        declarations local-symbols signatures expression)))
+                  (hashtable-set! by-scope local-symbols result)
+                  result)))
+          (parameterize
+              ((current-expression-sort-cache
+                (vector declarations signatures (make-eq-hashtable))))
+            (expression-sort-core
+             declarations local-symbols signatures expression)))))
 
   (define (expression-sort declarations expression)
     (and (list? declarations)
@@ -821,9 +901,10 @@
       "VArray" "VG1" "VG2" "VMlResult" "VConstr" "VNil" "VCons"
       "vlist_length" "vlist_drop"
       "DConstr" "DMap" "DList" "DI" "DB" "DNil" "DCons"
-      "dlist_length" "dlist_drop" "DPNil" "DPCons"))
+      "dlist_length" "dlist_drop" "DPNil" "DPCons"
+      "dplist_length"))
 
-  (define (expression-totality-safe-core? expression)
+  (define (expression-totality-safe-core/raw? expression)
     (case (smt-expr-tag expression)
       ((sym int bytes data-lit data-list-lit data-pair-list-lit
         const-list-lit bool string) #t)
@@ -840,6 +921,24 @@
             (for-all expression-totality-safe-core?
                      (vector-ref expression 2))))
       (else #f)))
+  (define current-expression-totality-cache (make-parameter #f))
+  (define expression-totality-cache-missing
+    (list 'expression-totality-cache-missing))
+  (define (expression-totality-safe-core? expression)
+    (let ((cache (current-expression-totality-cache)))
+      (if cache
+          (let ((cached
+                 (hashtable-ref
+                  cache expression expression-totality-cache-missing)))
+            (if (not (eq? cached expression-totality-cache-missing))
+                cached
+                (let ((result
+                       (expression-totality-safe-core/raw? expression)))
+                  (hashtable-set! cache expression result)
+                  result)))
+          (parameterize
+              ((current-expression-totality-cache (make-eq-hashtable)))
+            (expression-totality-safe-core? expression)))))
   (define (expression-totality-safe? expression)
     (and (expression-renderer-safe? expression)
          (expression-totality-safe-core? expression)))
@@ -934,9 +1033,19 @@
                  (lambda (field)
                    (symbolic-value-input-safe-core? declarations field))
                  (vector-ref value 2)))))
-         ((bool bytes string data)
+         ((bool bytes string data-list)
           (and (eq? (sym-value-tag value) 'constant)
                (eq? (sym-constant-tag (vector-ref value 1)) sort)
+               (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+         ((data)
+          (and (eq? (sym-value-tag value) 'constant)
+               (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+               (expression-totality-safe?
+                (vector-ref (vector-ref value 1) 1))))
+         ((data-pair-list)
+          (and (eq? (sym-value-tag value) 'constant)
+               (eq? (sym-constant-tag (vector-ref value 1))
+                    'pair-data-list)
                (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
          ((val)
           (and (eq? (sym-value-tag value) 'dynamic)

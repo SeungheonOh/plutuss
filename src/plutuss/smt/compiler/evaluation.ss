@@ -772,148 +772,173 @@
   ;; Boolean control decision into an opaque three-way NativeRecResult.
   (define native-ground-invalid (list 'native-ground-invalid))
   (define (native-ground-invalid? value) (eq? value native-ground-invalid))
+  (define native-ground-reduction-miss (list 'native-ground-reduction-miss))
+  (define current-native-ground-reduction-cache (make-parameter #f))
 
   (define (native-reduce-ground-expression expression)
-    (define (data-kind expression kind)
-      (and (not (native-ground-invalid? expression))
-           (eq? (smt-expr-tag expression) 'data-lit)
-           (let ((datum (vector-ref expression 1)))
-             (and (pair? datum) (eq? (car datum) kind) datum))))
-    (define (application name arguments original)
-      (let ((first (and (pair? arguments) (car arguments))))
-        (cond
-         ((exists native-ground-invalid? arguments) native-ground-invalid)
-         ((and (string=? name "dhead") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-list-lit))
-          (if (pair? (vector-ref first 1))
-              (smt-data-lit (car (vector-ref first 1)))
-              native-ground-invalid))
-         ((and (string=? name "dtail") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-list-lit))
-          (if (pair? (vector-ref first 1))
-              (smt-data-list-lit (cdr (vector-ref first 1)))
-              native-ground-invalid))
-         ((and (string=? name "dpKey") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-pair-list-lit))
-          (if (pair? (vector-ref first 1))
-              (smt-data-lit (caar (vector-ref first 1)))
-              native-ground-invalid))
-         ((and (string=? name "dpValue") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-pair-list-lit))
-          (if (pair? (vector-ref first 1))
-              (smt-data-lit (cdar (vector-ref first 1)))
-              native-ground-invalid))
-         ((and (string=? name "dpTail") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-pair-list-lit))
-          (if (pair? (vector-ref first 1))
-              (smt-data-pair-list-lit (cdr (vector-ref first 1)))
-              native-ground-invalid))
-         ((and (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-lit)
-               (member name
-                       '("dataConstrTag" "dataConstrFields"
-                         "dataMapEntries" "dataListItems" "dataInt"
-                         "dataBytes"))
-               (not
-                (or (and (member name
-                                 '("dataConstrTag" "dataConstrFields"))
-                         (data-kind first 'Constr))
-                    (and (string=? name "dataMapEntries")
-                         (data-kind first 'Map))
-                    (and (string=? name "dataListItems")
-                         (data-kind first 'List))
-                    (and (string=? name "dataInt")
-                         (data-kind first 'I))
-                    (and (string=? name "dataBytes")
-                         (data-kind first 'B)))))
-          native-ground-invalid)
-         ((and (string=? name "dataConstrTag") (= (length arguments) 1)
-               (data-kind first 'Constr))
-          (smt-int (cadr (data-kind first 'Constr))))
-         ((and (string=? name "dataConstrFields")
-               (= (length arguments) 1) (data-kind first 'Constr))
-          (smt-data-list-lit (caddr (data-kind first 'Constr))))
-         ((and (string=? name "dataMapEntries")
-               (= (length arguments) 1) (data-kind first 'Map))
-          (smt-data-pair-list-lit (cadr (data-kind first 'Map))))
-         ((and (string=? name "dataListItems")
-               (= (length arguments) 1) (data-kind first 'List))
-          (smt-data-list-lit (cadr (data-kind first 'List))))
-         ((and (string=? name "dataInt") (= (length arguments) 1)
-               (data-kind first 'I))
-          (smt-int (cadr (data-kind first 'I))))
-         ((and (string=? name "dataBytes") (= (length arguments) 1)
-               (data-kind first 'B))
-          (smt-bytes (cadr (data-kind first 'B))))
-         ((and (string=? name "DCons") (= (length arguments) 2)
-               (eq? (smt-expr-tag (car arguments)) 'data-lit)
-               (eq? (smt-expr-tag (cadr arguments)) 'data-list-lit))
-          (smt-data-list-lit
-           (cons (vector-ref (car arguments) 1)
-                 (vector-ref (cadr arguments) 1))))
-         ((and (string=? name "DPCons") (= (length arguments) 3)
-               (eq? (smt-expr-tag (car arguments)) 'data-lit)
-               (eq? (smt-expr-tag (cadr arguments)) 'data-lit)
-               (eq? (smt-expr-tag (caddr arguments))
-                    'data-pair-list-lit))
-          (smt-data-pair-list-lit
-           (cons
-            (cons (vector-ref (car arguments) 1)
-                  (vector-ref (cadr arguments) 1))
-            (vector-ref (caddr arguments) 1))))
-         ((and (string=? name "DConstr") (= (length arguments) 2)
-               (eq? (smt-expr-tag (car arguments)) 'int)
-               (eq? (smt-expr-tag (cadr arguments)) 'data-list-lit))
-          (smt-data-lit
-           (list 'Constr (vector-ref (car arguments) 1)
-                 (vector-ref (cadr arguments) 1))))
-         ((and (string=? name "DMap") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-pair-list-lit))
-          (smt-data-lit (list 'Map (vector-ref first 1))))
-         ((and (string=? name "DList") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'data-list-lit))
-          (smt-data-lit (list 'List (vector-ref first 1))))
-         ((and (string=? name "DI") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'int))
-          (smt-data-lit (list 'I (vector-ref first 1))))
-         ((and (string=? name "DB") (= (length arguments) 1)
-               (eq? (smt-expr-tag first) 'bytes))
-          (smt-data-lit (list 'B (vector-ref first 1))))
-         ((and (string=? name "DNil") (null? arguments))
-          (smt-data-list-lit '()))
-         ((and (string=? name "DPNil") (null? arguments))
-          (smt-data-pair-list-lit '()))
-         (else (smt-app name arguments)))))
-    (case (smt-expr-tag expression)
-      ((app)
-       (let ((arguments
-              (map native-reduce-ground-expression
-                   (vector-ref expression 2))))
-         (application (vector-ref expression 1) arguments expression)))
-      ((ite)
-       (let ((condition
-              (native-reduce-ground-expression (vector-ref expression 1))))
-         (cond
-          ((native-ground-invalid? condition) native-ground-invalid)
-          ((smt-true? condition)
-           (native-reduce-ground-expression (vector-ref expression 2)))
-          ((smt-false? condition)
-           (native-reduce-ground-expression (vector-ref expression 3)))
-          (else
-           (smt-ite
-            condition
-            (native-reduce-ground-expression (vector-ref expression 2))
-            (native-reduce-ground-expression (vector-ref expression 3)))))))
-      ((let)
-       (let ((value
-              (native-reduce-ground-expression (vector-ref expression 2)))
-             (body
-              (native-reduce-ground-expression (vector-ref expression 3))))
-         (if (or (native-ground-invalid? value)
-                 (native-ground-invalid? body))
-             native-ground-invalid
-             (smt-let (vector-ref expression 1) value body))))
-      (else expression)))
+    (let ((cache (current-native-ground-reduction-cache)))
+      (if cache
+          (native-reduce-ground-expression/cached expression cache)
+          (parameterize
+              ((current-native-ground-reduction-cache (make-eq-hashtable)))
+            (native-reduce-ground-expression expression)))))
+
+  (define (native-reduce-ground-expression/cached expression cache)
+    (let ((cached
+           (hashtable-ref cache expression native-ground-reduction-miss)))
+      (if (not (eq? cached native-ground-reduction-miss))
+          cached
+          (let ()
+            (define (reduce nested)
+              (native-reduce-ground-expression/cached nested cache))
+            (define (data-kind candidate kind)
+              (and (not (native-ground-invalid? candidate))
+                   (eq? (smt-expr-tag candidate) 'data-lit)
+                   (let ((datum (vector-ref candidate 1)))
+                     (and (pair? datum) (eq? (car datum) kind) datum))))
+            (define (application name arguments)
+              (let ((first (and (pair? arguments) (car arguments))))
+                (cond
+                 ((exists native-ground-invalid? arguments)
+                  native-ground-invalid)
+                 ((and (string=? name "dhead") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-list-lit))
+                  (if (pair? (vector-ref first 1))
+                      (smt-data-lit (car (vector-ref first 1)))
+                      native-ground-invalid))
+                 ((and (string=? name "dtail") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-list-lit))
+                  (if (pair? (vector-ref first 1))
+                      (smt-data-list-lit (cdr (vector-ref first 1)))
+                      native-ground-invalid))
+                 ((and (string=? name "dpKey") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-pair-list-lit))
+                  (if (pair? (vector-ref first 1))
+                      (smt-data-lit (caar (vector-ref first 1)))
+                      native-ground-invalid))
+                 ((and (string=? name "dpValue") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-pair-list-lit))
+                  (if (pair? (vector-ref first 1))
+                      (smt-data-lit (cdar (vector-ref first 1)))
+                      native-ground-invalid))
+                 ((and (string=? name "dpTail") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-pair-list-lit))
+                  (if (pair? (vector-ref first 1))
+                      (smt-data-pair-list-lit (cdr (vector-ref first 1)))
+                      native-ground-invalid))
+                 ((and (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-lit)
+                       (member name
+                               '("dataConstrTag" "dataConstrFields"
+                                 "dataMapEntries" "dataListItems" "dataInt"
+                                 "dataBytes"))
+                       (not
+                        (or
+                         (and
+                          (member
+                           name '("dataConstrTag" "dataConstrFields"))
+                          (data-kind first 'Constr))
+                         (and (string=? name "dataMapEntries")
+                              (data-kind first 'Map))
+                         (and (string=? name "dataListItems")
+                              (data-kind first 'List))
+                         (and (string=? name "dataInt")
+                              (data-kind first 'I))
+                         (and (string=? name "dataBytes")
+                              (data-kind first 'B)))))
+                  native-ground-invalid)
+                 ((and (string=? name "dataConstrTag")
+                       (= (length arguments) 1)
+                       (data-kind first 'Constr))
+                  (smt-int (cadr (data-kind first 'Constr))))
+                 ((and (string=? name "dataConstrFields")
+                       (= (length arguments) 1)
+                       (data-kind first 'Constr))
+                  (smt-data-list-lit (caddr (data-kind first 'Constr))))
+                 ((and (string=? name "dataMapEntries")
+                       (= (length arguments) 1) (data-kind first 'Map))
+                  (smt-data-pair-list-lit (cadr (data-kind first 'Map))))
+                 ((and (string=? name "dataListItems")
+                       (= (length arguments) 1) (data-kind first 'List))
+                  (smt-data-list-lit (cadr (data-kind first 'List))))
+                 ((and (string=? name "dataInt") (= (length arguments) 1)
+                       (data-kind first 'I))
+                  (smt-int (cadr (data-kind first 'I))))
+                 ((and (string=? name "dataBytes") (= (length arguments) 1)
+                       (data-kind first 'B))
+                  (smt-bytes (cadr (data-kind first 'B))))
+                 ((and (string=? name "DCons") (= (length arguments) 2)
+                       (eq? (smt-expr-tag (car arguments)) 'data-lit)
+                       (eq? (smt-expr-tag (cadr arguments))
+                            'data-list-lit))
+                  (smt-data-list-lit
+                   (cons (vector-ref (car arguments) 1)
+                         (vector-ref (cadr arguments) 1))))
+                 ((and (string=? name "DPCons") (= (length arguments) 3)
+                       (eq? (smt-expr-tag (car arguments)) 'data-lit)
+                       (eq? (smt-expr-tag (cadr arguments)) 'data-lit)
+                       (eq? (smt-expr-tag (caddr arguments))
+                            'data-pair-list-lit))
+                  (smt-data-pair-list-lit
+                   (cons
+                    (cons (vector-ref (car arguments) 1)
+                          (vector-ref (cadr arguments) 1))
+                    (vector-ref (caddr arguments) 1))))
+                 ((and (string=? name "DConstr") (= (length arguments) 2)
+                       (eq? (smt-expr-tag (car arguments)) 'int)
+                       (eq? (smt-expr-tag (cadr arguments))
+                            'data-list-lit))
+                  (smt-data-lit
+                   (list 'Constr (vector-ref (car arguments) 1)
+                         (vector-ref (cadr arguments) 1))))
+                 ((and (string=? name "DMap") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-pair-list-lit))
+                  (smt-data-lit (list 'Map (vector-ref first 1))))
+                 ((and (string=? name "DList") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'data-list-lit))
+                  (smt-data-lit (list 'List (vector-ref first 1))))
+                 ((and (string=? name "DI") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'int))
+                  (smt-data-lit (list 'I (vector-ref first 1))))
+                 ((and (string=? name "DB") (= (length arguments) 1)
+                       (eq? (smt-expr-tag first) 'bytes))
+                  (smt-data-lit (list 'B (vector-ref first 1))))
+                 ((and (string=? name "DNil") (null? arguments))
+                  (smt-data-list-lit '()))
+                 ((and (string=? name "DPNil") (null? arguments))
+                  (smt-data-pair-list-lit '()))
+                 (else (smt-app name arguments)))))
+            (let ((result
+                   (case (smt-expr-tag expression)
+                     ((app)
+                      (application
+                       (vector-ref expression 1)
+                       (map reduce (vector-ref expression 2))))
+                     ((ite)
+                      (let ((condition (reduce (vector-ref expression 1))))
+                        (cond
+                         ((native-ground-invalid? condition)
+                          native-ground-invalid)
+                         ((smt-true? condition)
+                          (reduce (vector-ref expression 2)))
+                         ((smt-false? condition)
+                          (reduce (vector-ref expression 3)))
+                         (else
+                          (smt-ite
+                           condition
+                           (reduce (vector-ref expression 2))
+                           (reduce (vector-ref expression 3)))))))
+                     ((let)
+                      (let ((value (reduce (vector-ref expression 2)))
+                            (body (reduce (vector-ref expression 3))))
+                        (if (or (native-ground-invalid? value)
+                                (native-ground-invalid? body))
+                            native-ground-invalid
+                            (smt-let
+                             (vector-ref expression 1) value body))))
+                     (else expression))))
+              (hashtable-set! cache expression result)
+              result)))))
 
   (define (native-normalize-call-value value)
     (define (wrap constructor expression)
@@ -1541,7 +1566,7 @@
   ;; target scripts are far below this limit; crossing it remains a timeout,
   ;; never a successful proof path.
   (define (constructor-field-unfold-fuel fuel)
-    (if (integer? fuel) fuel 32))
+    (if (integer? fuel) (min fuel 32) 32))
 
   ;;; ---- Case evaluation -------------------------------------------------
 
@@ -1726,15 +1751,28 @@
                  (symbolic-apply-list fuel function (list first second))))
               error-outcomes))))
 
+  ;; Expression construction records a conservative constructor set while
+  ;; sharing is enabled.  Reading that metadata is constant-time even when the
+  ;; symbolic value is a large DAG of joined recursive results.
+  (define (possible-val-constructors value)
+    (smt-known-val-constructors value))
+
   (define (dynamic-case-branches fuel environment value alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
+    (let* ((possible-constructors (possible-val-constructors value))
+           (possible?
+            (lambda (constructor)
+              (or (not possible-constructors)
+                  (member constructor possible-constructors))))
+           (enumerated (enumerate-values alternatives))
            (tag-covered
             (lambda (tag) (covered-tag-expression enumerated tag)))
            (bool-tag
             (smt-ite (smt-app "unVBool" (list value))
                      (smt-int 1) (smt-int 0)))
            (bool-branches
-            (if (> (length alternatives) 2) '()
+            (if (or (not (possible? "VBool"))
+                    (> (length alternatives) 2))
+                '()
                 (map (lambda (entry)
                        (cons
                         (smt-all
@@ -1743,73 +1781,101 @@
                         (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
            (bool-error
-            (if (> (length alternatives) 2)
-                (smt-is-ctor "VBool" value)
-                (smt-and (smt-is-ctor "VBool" value)
-                         (smt-not (tag-covered bool-tag)))))
+            (cond
+             ((not (possible? "VBool")) smt-false)
+             ((> (length alternatives) 2)
+              (smt-is-ctor "VBool" value))
+             (else
+              (smt-and (smt-is-ctor "VBool" value)
+                       (smt-not (tag-covered bool-tag))))))
            (unit-alternative (list-ref/option alternatives 0))
            (unit-branches
-            (if (or (> (length alternatives) 1) (not unit-alternative)) '()
+            (if (or (not (possible? "VUnit"))
+                    (> (length alternatives) 1) (not unit-alternative))
+                '()
                 (list
                  (cons (smt-is-ctor "VUnit" value)
                        (symbolic-evaluate fuel environment unit-alternative)))))
            (unit-error
-            (if (> (length alternatives) 1)
-                (smt-is-ctor "VUnit" value)
-                (smt-and (smt-is-ctor "VUnit" value)
-                         (smt-not (smt-any (map car unit-branches))))))
+            (cond
+             ((not (possible? "VUnit")) smt-false)
+             ((> (length alternatives) 1)
+              (smt-is-ctor "VUnit" value))
+             (else
+              (smt-and (smt-is-ctor "VUnit" value)
+                       (smt-not (smt-any (map car unit-branches)))))))
            (integer-value (smt-app "unVInt" (list value)))
            (integer-branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-all
-                 (list (smt-is-ctor "VInt" value)
-                       (nonnegative-guard integer-value)
-                       (smt-eq integer-value (smt-int (car entry)))))
-                (symbolic-evaluate fuel environment (cdr entry))))
-             enumerated))
+            (if (not (possible? "VInt"))
+                '()
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-all
+                     (list (smt-is-ctor "VInt" value)
+                           (nonnegative-guard integer-value)
+                           (smt-eq integer-value (smt-int (car entry)))))
+                    (symbolic-evaluate fuel environment (cdr entry))))
+                 enumerated)))
            (integer-error
-            (smt-and
-             (smt-is-ctor "VInt" value)
-             (smt-not
-              (smt-and (nonnegative-guard integer-value)
-                       (tag-covered integer-value)))))
+            (if (not (possible? "VInt"))
+                smt-false
+                (smt-and
+                 (smt-is-ctor "VInt" value)
+                 (smt-not
+                  (smt-and (nonnegative-guard integer-value)
+                           (tag-covered integer-value))))))
            (value-list (smt-app "unVList" (list value)))
            (list-parts
-            (dynamic-list-case-parts
-             fuel environment value value-list alternatives #f))
+            (if (possible? "VList")
+                (dynamic-list-case-parts
+                 fuel environment value value-list alternatives #f)
+                (cons '() smt-false)))
            (data-list (smt-app "unVDataList" (list value)))
            (data-list-parts
-            (dynamic-list-case-parts
-             fuel environment value data-list alternatives #t))
+            (if (possible? "VDataList")
+                (dynamic-list-case-parts
+                 fuel environment value data-list alternatives #t)
+                (cons '() smt-false)))
            (pair-parts
-            (dynamic-pair-case-parts fuel environment value alternatives #f))
+            (if (possible? "VPair")
+                (dynamic-pair-case-parts
+                 fuel environment value alternatives #f)
+                (cons '() smt-false)))
            (pair-data-parts
-            (dynamic-pair-case-parts fuel environment value alternatives #t))
+            (if (possible? "VPairData")
+                (dynamic-pair-case-parts
+                 fuel environment value alternatives #t)
+                (cons '() smt-false)))
            (constructor-tag (smt-app "vConstrTag" (list value)))
            (constructor-branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-all
-                 (list (smt-is-ctor "VConstr" value)
-                       (smt-eq constructor-tag (smt-int (car entry)))))
-                (bind-outcomes
-                 (symbolic-evaluate fuel environment (cdr entry))
-                 (lambda (alternative)
-                   (symbolic-apply-value-list
-                    fuel (constructor-field-unfold-fuel fuel) alternative
-                    (smt-app "vConstrFields" (list value)))))))
-             enumerated))
+            (if (not (possible? "VConstr"))
+                '()
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-all
+                     (list (smt-is-ctor "VConstr" value)
+                           (smt-eq constructor-tag (smt-int (car entry)))))
+                    (bind-outcomes
+                     (symbolic-evaluate fuel environment (cdr entry))
+                     (lambda (alternative)
+                       (symbolic-apply-value-list
+                        fuel (constructor-field-unfold-fuel fuel) alternative
+                        (smt-app "vConstrFields" (list value)))))))
+                 enumerated)))
            (constructor-error
-            (smt-and (smt-is-ctor "VConstr" value)
-                     (smt-not (tag-covered constructor-tag))))
+            (if (not (possible? "VConstr"))
+                smt-false
+                (smt-and (smt-is-ctor "VConstr" value)
+                         (smt-not (tag-covered constructor-tag)))))
            (unsupported-error
             (smt-any
              (map (lambda (name) (smt-is-ctor name value))
-                  '("VBytes" "VString" "VData" "VPairDataList"
-                    "VArray" "VG1" "VG2" "VMlResult"))))
+                  (filter
+                   possible?
+                   '("VBytes" "VString" "VData" "VPairDataList"
+                     "VArray" "VG1" "VG2" "VMlResult")))))
            (branches
             (append bool-branches unit-branches integer-branches
                     (car list-parts) (car data-list-parts)
@@ -2135,15 +2201,20 @@
       (let* ((otherwise (car arguments))
              (then-value (cadr arguments))
              (condition (caddr arguments))
-             (projected (project-bool condition)))
+             (projected (project-bool condition))
+             ;; Normalize before splitting control flow.  Besides ordinary
+             ;; constant folding, this prevents the evaluator from entering a
+             ;; branch whose accumulated symbolic condition is already false.
+             (condition-expression
+              (smt-simplify-bool (projection-value projected))))
         (list
          (outcome-ok
           (smt-and (projection-guard projected)
-                   (projection-value projected))
+                   condition-expression)
           then-value)
          (outcome-ok
           (smt-and (projection-guard projected)
-                   (smt-not (projection-value projected)))
+                   (smt-not condition-expression))
           otherwise)
          (outcome-error (smt-not (projection-guard projected))))))
      ((and (string=? name "chooseUnit") (= (length arguments) 2))
@@ -3089,25 +3160,35 @@
         (unless (hashtable-ref seen current #f)
           (hashtable-set! seen current #t)
           (for-each scan (children current))))
-      (define (replace current target replacement)
-        (cond
-         ((eq? current target) replacement)
-         ((eq? (smt-expr-tag current) 'app)
-          (smt-app
-           (vector-ref current 1)
-           (map (lambda (child) (replace child target replacement))
-                (vector-ref current 2))))
-         ((eq? (smt-expr-tag current) 'ite)
-          (smt-ite
-           (replace (vector-ref current 1) target replacement)
-           (replace (vector-ref current 2) target replacement)
-           (replace (vector-ref current 3) target replacement)))
-         ((eq? (smt-expr-tag current) 'let)
-          (smt-let
-           (vector-ref current 1)
-           (replace (vector-ref current 2) target replacement)
-           (replace (vector-ref current 3) target replacement)))
-         (else current)))
+      (define (replace root target replacement)
+        ;; Preserve the DAG while substituting one shared recursive call.
+        ;; Rebuilding it as a tree made this local CSE pass exponential.
+        (let ((cache (make-eq-hashtable)))
+          (define (walk current)
+            (cond
+             ((eq? current target) replacement)
+             ((hashtable-ref cache current #f) => (lambda (value) value))
+             (else
+              (let ((result
+                     (case (smt-expr-tag current)
+                       ((app)
+                        (smt-app
+                         (vector-ref current 1)
+                         (map walk (vector-ref current 2))))
+                       ((ite)
+                        (smt-ite
+                         (walk (vector-ref current 1))
+                         (walk (vector-ref current 2))
+                         (walk (vector-ref current 3))))
+                       ((let)
+                        (smt-let
+                         (vector-ref current 1)
+                         (walk (vector-ref current 2))
+                         (walk (vector-ref current 3))))
+                       (else current))))
+                (hashtable-set! cache current result)
+                result))))
+          (walk root)))
       (scan expression)
       (let loop ((remaining
                   (filter
@@ -3899,44 +3980,49 @@
   ;; Discovery itself is per-fixpoint; conservative non-candidates stay in the
   ;; transformed term and use the ordinary bounded path alongside native ones.
   (define (symbolic-evaluate/automatic-recursion prefix fuel environment term)
-    (let ((prefix-string (native-prefix-string prefix))
-          (plan
-           (guard (condition (else #f))
-             (native-recursion-discover term))))
-      (if (not plan)
-          (bounded-automatic-evaluation fuel environment term)
-          (guard (condition
-                  (else
-                   (bounded-automatic-evaluation fuel environment term)))
-            (let ((context
-                   (make-native-evaluation-context
-                    prefix-string
-                    (native-recursion-plan-bindings plan)
-                    (make-eqv-hashtable)
-                    (make-eqv-hashtable))))
-              (parameterize ((current-native-evaluation-context context))
-                ;; Definition compilation records the structural fuel costs
-                ;; consumed when the public integer fuel is converted below.
-                ;; `let*` is required because Scheme initializer order for
-                ;; plain `let` is unspecified.
-                (let* ((definition (compile-native-definitions context))
-                       (outcomes
-                        (compact-symbolic-outcomes
-                         (symbolic-evaluate
-                          fuel environment
-                          (native-recursion-plan-term plan)))))
-                  ;; Native recursive values must not escape into the query
-                  ;; result; they are not part of the public first-order Val
-                  ;; model.  A returned closure is handled by bounded fallback.
-                  (for-each
-                   (lambda (outcome)
-                     (when (and (eq? (outcome-tag outcome) 'ok)
-                                (memq (sym-value-tag (outcome-value outcome))
-                                      '(recursive fix-seed)))
-                       (assertion-violation
-                        'symbolic-evaluate/automatic-recursion
-                        "native recursive value escaped its UPLC call site")))
-                   outcomes)
-                  (make-automatic-evaluation
-                   outcomes (list definition) #t))))))))
+    (call-with-smt-expression-sharing
+     (lambda ()
+       (parameterize
+           ((current-native-ground-reduction-cache (make-eq-hashtable)))
+         (let ((prefix-string (native-prefix-string prefix))
+             (plan
+              (guard (condition (else #f))
+                (native-recursion-discover term))))
+         (if (not plan)
+             (bounded-automatic-evaluation fuel environment term)
+             (guard (condition
+                     (else
+                      (bounded-automatic-evaluation fuel environment term)))
+               (let ((context
+                      (make-native-evaluation-context
+                       prefix-string
+                       (native-recursion-plan-bindings plan)
+                       (make-eqv-hashtable)
+                       (make-eqv-hashtable))))
+                 (parameterize ((current-native-evaluation-context context))
+                   ;; Definition compilation records the structural fuel costs
+                   ;; consumed when the public integer fuel is converted below.
+                   ;; `let*` is required because Scheme initializer order for
+                   ;; plain `let` is unspecified.
+                   (let* ((definition (compile-native-definitions context))
+                          (outcomes
+                           (compact-symbolic-outcomes
+                            (symbolic-evaluate
+                             fuel environment
+                             (native-recursion-plan-term plan)))))
+                     ;; Native recursive values must not escape into the query
+                     ;; result; they are not part of the public first-order Val
+                     ;; model.  A returned closure uses bounded fallback.
+                     (for-each
+                      (lambda (outcome)
+                        (when (and (eq? (outcome-tag outcome) 'ok)
+                                   (memq
+                                    (sym-value-tag (outcome-value outcome))
+                                    '(recursive fix-seed)))
+                          (assertion-violation
+                           'symbolic-evaluate/automatic-recursion
+                           "native recursive value escaped its UPLC call site")))
+                      outcomes)
+                     (make-automatic-evaluation
+                      outcomes (list definition) #t)))))))))))
 )
