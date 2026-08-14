@@ -156,7 +156,15 @@
           (list (smt-parameter first-observation-index)
                 (smt-parameter (+ first-observation-index 1))
                 (smt-parameter (+ first-observation-index 2))))
-         (and (or arbitrary? ledger?) maximum-length)))
+         (cond
+          (arbitrary? maximum-length)
+          (ledger?
+           (let ((limits
+                  (ledger:ledger-symbolic-collection-limits maximum-length)))
+             (list (list-ref limits 0)
+                   (list-ref limits 1)
+                   (list-ref limits 2))))
+          (else #f))))
       (let* ((datum (read-cbor-hex-data (fixture-path case-name)))
          (paths
           (find-asset-quantity-paths
@@ -318,8 +326,15 @@
    (lambda (datum paths declarations context-template token-name observations
                   collection-limit)
      (printf
-      "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nmaximum collection length: ~a\n"
+      "case: ~a\nmode: ~a\ntoken mode: ~a\nscope: ~a\nfuel: ~a\nrequested collection ceiling: ~a\n"
       case-name mode token-mode scope fuel maximum-length)
+     (when (eq? case-name 'ledger-symbolic-context)
+       (let ((limits
+              (ledger:ledger-symbolic-collection-limits maximum-length)))
+         (printf
+          "effective collection bounds: inputs <= ~a, outputs <= ~a, reference inputs <= ~a, datums <= ~a\n"
+          (list-ref limits 0) (list-ref limits 1)
+          (list-ref limits 2) (list-ref limits 3))))
      (if datum
          (begin
            (printf "fixture CBOR bytes: ~a\n"
@@ -348,11 +363,12 @@
              ((ledger-symbolic-context)
               (string-append
                "symbolic inputs: Ledger-API-shaped collection elements + "
-               "four symbolic lengths + WSC datum payloads + token name\n"
+               "four symbolic lengths + bounded arbitrary Data + token name\n"
                "collection cardinalities: independently chosen from 0 "
-               "through the maximum (upper bound only; not fixed)\n"
+               "through their effective caps (upper bounds only; not fixed)\n"
                "structure boundary: Plutus ledger types are constructed; "
-               "WSC-specific inline datum payloads remain symbolic Data\n"))
+               "datum payloads remain arbitrary Data with depth <= 2 and "
+               "each internal list/map length <= 5\n"))
              (else
               "symbolic inputs: 67 fixed-shape leaves + context shell + token name\n"))
            (case scope

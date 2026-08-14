@@ -594,6 +594,9 @@
       ("dplist_valid" (data-pair-list) bool) ("val_valid" (val) bool)
       ("vlist_valid" (val-list) bool) ("const_val_valid" (val) bool)
       ("const_vlist_valid" (val-list) bool)
+      ("data_bounded" (data int int) bool)
+      ("dlist_bounded" (data-list int int int) bool)
+      ("dplist_bounded" (data-pair-list int int int) bool)
       ("VInt" (int) val) ("VBytes" (bytes) val)
       ("VString" (string) val) ("VBool" (bool) val)
       ("VUnit" () val) ("VList" (val-list) val)
@@ -887,7 +890,8 @@
       "same_sign" "abs_int" "bytes_lt" "bytes_le"
       "bytes_valid" "ustring_valid" "data_valid" "dlist_valid"
       "dplist_valid" "val_valid" "vlist_valid" "const_val_valid"
-      "const_vlist_valid"
+      "const_vlist_valid" "data_bounded" "dlist_bounded"
+      "dplist_bounded"
       "value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
       "value_data_valid" "value_token_union_defined"
       "value_outer_union_defined" "value_token_union"

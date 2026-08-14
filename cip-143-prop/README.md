@@ -133,27 +133,62 @@ this schema is below that frontier (the largest fixed shell here is the
 ### Ledger-shaped variable-cardinality diagnostic
 
 `ledger-symbolic-context` enforces the Plutus Ledger API envelope by
-construction while leaving WSC-specific payloads symbolic. Inputs and
-reference inputs are `TxInInfo`; their resolved values and every output are
-`TxOut` values with correctly encoded `TxOutRef`, `Address`, `Credential`,
-`Value`, `OutputDatum`, and optional reference-script fields. `TxInfo` also
-uses correctly encoded withdrawals, signatories, validity interval, datum-map
-entries, transaction ID, governance empties, and optional treasury fields.
+construction while leaving datum payloads arbitrary. Inputs and reference
+inputs are `TxInInfo`; their resolved values and every output are `TxOut`
+values with correctly encoded `TxOutRef`, `Address`, `Credential`, `Value`,
+`OutputDatum`, and optional reference-script fields. TxOut values contain the
+mandatory leading Ada entry followed by a symbolic non-Ada asset; mint values
+contain the symbolic non-Ada entry without Ada. `TxInfo` also uses correctly
+encoded withdrawals, signatories, validity interval, datum-map entries,
+transaction ID, governance empties, and optional treasury fields.
 
 The input, reference-input, output, and datum-map cardinalities are four
 independent SMT integers. Each collection is an actual prefix list/map whose
-length is selected from zero through `MAX_LENGTH`; no collection is required
-to have the maximum cardinality. Currency symbols, token names, quantities,
-hashes, indexes, credentials, inline datum payloads, and the queried token name
-remain symbolic.
+length is selected from zero through five; no collection is required to have
+five elements. The command-line `MAX_LENGTH` remains an optional lower ceiling
+for diagnostics (for example, `2` lowers all four caps to two). Currency
+symbols, token names, quantities, hashes, indexes, credentials, inline datum
+payloads, and the queried token name remain symbolic.
 
-This mode intentionally does not constrain WSC-specific inline data to
-`ProgrammableLogicGlobalParams` or `DirectorySetNode`, nor does it constrain
-the four `TransferAct` proof lists to their WSC element schemas. It tests
-whether Ledger API structure alone is sufficient to make the query tractable.
-It uses the transfer-relevant Ledger constructor variants rather than
-enumerating every constructor of every Ledger sum type, so it is a diagnostic
-subdomain and cannot establish a universal `unsat` result by itself.
+Every opaque datum payload is arbitrary `Data`, including ordinary input and
+output inline datums, reference-input inline datums, datum-map values, and the
+elements of the four `TransferAct` proof lists. These values are not forced to
+decode as `ProgrammableLogicGlobalParams`, `DirectorySetNode`, integer proofs,
+or `MintProof`; the production UPLC performs those checks. Their only recursive
+restrictions are:
+
+```text
+maximum nested Data container depth = 2
+maximum length of each datum-internal List or Map = 5
+```
+
+List spine cells do not consume `Data` depth. Consequently both real WSC datum
+layouts remain representable: `ProgrammableLogicGlobalParams` has four fields
+and `DirectorySetNode` has five. Transaction-level inputs, outputs, reference
+inputs, and datum-map cardinalities have their separate five-element cap; the
+datum-internal width-five rule is enforced independently.
+
+This mode uses the transfer-relevant Ledger constructor variants rather than
+enumerating every constructor of every Ledger sum type, so it remains a
+diagnostic subdomain and cannot establish a universal `unsat` result by itself.
+It tests whether finite generic `Data` alone gives Z3 enough information to
+synthesize the WSC decoder path.
+
+The depth/width experiment isolates constructor synthesis through the WSC
+reference datum/proof chain as the remaining solver bottleneck: finite depth
+and width limit model size but do not tell Z3 which constructors the production
+decoder must select. With CEK fuel 250 and Z3's 90-second limit, the current
+depth-two/five-element configuration produced these results:
+
+```text
+predicate only:  494,096 bytes SMT-LIB; Z3 timed out after 90.09 s
+full validator:  60.01 s compile; 82,227,497 bytes SMT-LIB;
+                 Z3 timed out after 90.55 s; 3.27 GB peak RSS
+```
+
+Thus these smaller bounds still produce neither `sat` nor `unsat`. The known
+positive-mint fixture remains a fast `sat` regression, so this is a solver
+tractability result, not evidence that the negative space is empty.
 
 ### Legacy fixed-shape diagnostic
 

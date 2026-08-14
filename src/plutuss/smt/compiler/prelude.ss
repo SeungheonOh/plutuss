@@ -27,6 +27,7 @@
       bytes-validation
       string-validation
       data-validation
+      data-bounds
       integer-division-body
       bytes-ordering
       list
@@ -73,6 +74,7 @@
       (bytes-validation bytes_valid_at bytes_valid)
       (string-validation unicode_scalar ustring_valid_at ustring_valid)
       (data-validation data-validation-group)
+      (data-bounds data-bounds-group)
       (integer-division-body uplc_tdiv uplc_tmod uplc_div uplc_mod)
       (bytes-ordering bytes_lt_at bytes_lt bytes_le)
       (value
@@ -121,7 +123,19 @@
                         '((NativeRecResult 0) (NativeFuel 0))))
            'native-recursion-datatype
            'datatype-declaration))
-      ((define-funs-rec) 'data-validation-group)
+      ((define-funs-rec)
+       (let ((first-name
+              (and (pair? (cdr form))
+                   (pair? (cadr form))
+                   (pair? (caadr form))
+                   (caaadr form))))
+         (case first-name
+           ((data_valid) 'data-validation-group)
+           ((data_bounded) 'data-bounds-group)
+           (else
+            (assertion-violation
+             'prelude-form-key
+             "unreviewed mutually recursive prelude group" form)))))
       ((define-sort declare-sort declare-const define-fun define-fun-rec)
        (unless (and (pair? (cdr form)) (symbol? (cadr form)))
          (assertion-violation 'prelude-form-key
@@ -225,6 +239,9 @@
     '("data_valid" "dlist_valid" "dplist_valid" "val_valid"
       "vlist_valid" "const_val_valid" "const_vlist_valid"))
 
+  (define data-bounds-names
+    '("data_bounded" "dlist_bounded" "dplist_bounded"))
+
   (define integer-division-names
     '("same_sign" "abs_int" "uplc_tdiv" "uplc_tmod" "uplc_div"
       "uplc_mod"))
@@ -306,7 +323,7 @@
 
   (define all-needs
     '(bytes-core string-core full-core bytes-validation string-validation
-      data-validation integer-division bytes-ordering list utf8
+      data-validation data-bounds integer-division bytes-ordering list utf8
       value advanced-bytes exp-mod native-recursion))
 
   (define (string-member? value values)
@@ -343,6 +360,8 @@
      ((string-member? name data-validation-names)
       '(bytes-core string-core full-core bytes-validation
         string-validation data-validation))
+     ((string-member? name data-bounds-names)
+      '(full-core data-bounds))
      ((string-member? name integer-division-names)
       '(integer-division))
      ((string-member? name bytes-ordering-names)
@@ -418,6 +437,7 @@
       ((bytes-validation) (memq 'bytes-validation needs))
       ((string-validation) (memq 'string-validation needs))
       ((data-validation) (memq 'data-validation needs))
+      ((data-bounds) (memq 'data-bounds needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
       ((value) (memq 'value needs))
       ((list) (memq 'list needs))

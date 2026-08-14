@@ -295,10 +295,12 @@
      ((context token-name)
       (programmable-token-violation-predicate*
        context token-name #f '(2 2 3)))
-     ((context token-name maximum-length)
+     ((context token-name collection-limits)
       (programmable-token-violation-predicate*
        context token-name #f
-       (list maximum-length maximum-length maximum-length)))))
+       (if (list? collection-limits)
+           collection-limits
+           (list collection-limits collection-limits collection-limits))))))
 
   ;; Diagnostic form used by the fixture-free runner. The extra integers do
   ;; not restrict the query: they are existential model aliases for the three
@@ -311,9 +313,11 @@
        (list input-quantity output-quantity mint-quantity)
        '(2 2 3)))
      ((context token-name input-quantity output-quantity mint-quantity
-               maximum-length)
+               collection-limits)
       (programmable-token-violation-predicate*
        context token-name
        (list input-quantity output-quantity mint-quantity)
-       (list maximum-length maximum-length maximum-length)))))
+       (if (list? collection-limits)
+           collection-limits
+           (list collection-limits collection-limits collection-limits))))))
 )

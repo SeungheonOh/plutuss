@@ -258,6 +258,57 @@
          (value_outer_put
           currency token quantity (dataMapEntries value))))))
 
+  ;; Keep an otherwise arbitrary Plutus `Data` value inside a finite structural
+  ;; envelope.  DEPTH counts nested Data containers (Constr/Map/List), while
+  ;; WIDTH bounds each individual field/item/pair list.  List spine cells do
+  ;; not consume Data depth, so a five-field protocol datum still has the depth
+  ;; its values imply rather than an artificial depth of five.
+  (define private-data-bounds-form
+    '(define-funs-rec
+      ((data_bounded
+        ((datum Data) (depth Int) (width Int)) Bool)
+       (dlist_bounded
+        ((items DataList) (depth Int) (width Int) (remaining Int)) Bool)
+       (dplist_bounded
+        ((entries DataPairList) (depth Int) (width Int) (remaining Int)) Bool))
+      ((and
+        (>= depth 0)
+        (>= width 0)
+        (or
+         ((_ is DI) datum)
+         ((_ is DB) datum)
+         (and
+          (> depth 0)
+          ((_ is DConstr) datum)
+          (dlist_bounded
+           (dataConstrFields datum) (- depth 1) width width))
+         (and
+          (> depth 0)
+          ((_ is DMap) datum)
+          (dplist_bounded
+           (dataMapEntries datum) (- depth 1) width width))
+         (and
+          (> depth 0)
+          ((_ is DList) datum)
+          (dlist_bounded
+           (dataListItems datum) (- depth 1) width width))))
+       (or
+        ((_ is DNil) items)
+        (and
+         (> remaining 0)
+         ((_ is DCons) items)
+         (data_bounded (dhead items) depth width)
+         (dlist_bounded (dtail items) depth width (- remaining 1))))
+       (or
+        ((_ is DPNil) entries)
+        (and
+         (> remaining 0)
+         ((_ is DPCons) entries)
+         (data_bounded (dpKey entries) depth width)
+         (data_bounded (dpValue entries) depth width)
+         (dplist_bounded
+          (dpTail entries) depth width (- remaining 1)))))))
+
   (define (copy-prelude-datum datum)
     (cond
      ((pair? datum)
@@ -324,6 +375,7 @@
     (append
      (copy-prelude-datum private-compiler-prelude-forms)
      (copy-prelude-datum private-value-prelude-forms)
+     (list (copy-prelude-datum private-data-bounds-form))
      (cons (copy-prelude-datum private-native-recursion-result-form)
            (copy-prelude-datum private-native-recursion-fuel-forms))))
   (define (fresh-compiler-prelude-commands)

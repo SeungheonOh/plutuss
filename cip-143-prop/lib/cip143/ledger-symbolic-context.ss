@@ -1,18 +1,35 @@
 ;;; Fixture-free symbolic Plutus V3 ScriptContext with a typed ledger envelope.
 ;;;
 ;;; The four collections relevant to the property have independent symbolic
-;;; cardinalities in [0, MAXIMUM].  Unlike `(cip143 symbolic-context)`, active
+;;; cardinalities from zero through their effective caps (five by default).
+;;; Unlike `(cip143 symbolic-context)`, active
 ;;; input/reference-input/output elements are constructed as correctly shaped
 ;;; Ledger API `Data` values rather than unconstrained recursive `Data`.
-;;; Protocol-specific inline datum payloads deliberately remain symbolic Data:
-;;; their WSC decoding is still performed by the production UPLC validator.
+;;; Datum payloads deliberately remain symbolic Data: their WSC decoding is
+;;; still performed by the production UPLC validator.  Only their recursive
+;;; envelope is bounded (depth 2, list/map width 5).
 (library (cip143 ledger-symbolic-context)
   (export ledger-symbolic-script-context-declarations
           ledger-symbolic-script-context-term
-          ledger-symbolic-token-name-term)
+          ledger-symbolic-token-name-term
+          ledger-symbolic-collection-limits)
   (import (chezscheme)
           (plutuss smt compiler)
           (plutuss smt syntax))
+
+  (define datum-maximum-depth 2)
+  (define datum-maximum-width 5)
+  (define input-maximum 5)
+  (define output-maximum 5)
+  (define reference-input-maximum 5)
+  (define datum-map-maximum 5)
+
+  (define (ledger-symbolic-collection-limits maximum)
+    (ensure-valid-maximum maximum)
+    (list (min maximum input-maximum)
+          (min maximum output-maximum)
+          (min maximum reference-input-maximum)
+          (min maximum datum-map-maximum)))
 
   (define (ensure-valid-maximum maximum)
     (unless (and (integer? maximum) (exact? maximum)
@@ -47,14 +64,41 @@
         (let ((name (fresh-name stem)))
           (add! (symbolic-bytes name))
           (smt-sym (smt-sanitize name))))
+      (define (fresh-nonempty-bytes stem)
+        (let* ((name (fresh-name stem))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-declaration-with-assumptions
+            (symbolic-bytes name)
+            (list (smt-gt (smt-seq-length symbol) (smt-int 0)))))
+          symbol))
       (define (fresh-data stem)
-        (let ((name (fresh-name stem)))
-          (add! (symbolic-data name))
-          (smt-sym (smt-sanitize name))))
+        (let* ((name (fresh-name stem))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-declaration-with-assumptions
+            (symbolic-data name)
+            (list
+             (smt-app
+              "data_bounded"
+              (list symbol
+                    (smt-int datum-maximum-depth)
+                    (smt-int datum-maximum-width))))))
+          symbol))
       (define (fresh-data-list stem)
-        (let ((name (fresh-name stem)))
-          (add! (symbolic-data-list name))
-          (smt-sym (smt-sanitize name))))
+        (let* ((name (fresh-name stem))
+               (symbol (smt-sym (smt-sanitize name))))
+          (add!
+           (symbolic-declaration-with-assumptions
+            (symbolic-data-list name)
+            (list
+             (smt-app
+              "dlist_bounded"
+              (list symbol
+                    (smt-int datum-maximum-depth)
+                    (smt-int datum-maximum-width)
+                    (smt-int datum-maximum-width))))))
+          symbol))
 
       (define dnil (smt-app "DNil" '()))
       (define dpnil (smt-app "DPNil" '()))
@@ -103,9 +147,9 @@
                 (smt-gt length-symbol (smt-int index))
                 (dpcons (caar remaining) (cadar remaining) tail)
                 dpnil)))))
-      (define (make-slots make-slot)
+      (define (make-slots limit make-slot)
         (let loop ((index 0) (result '()))
-          (if (= index maximum)
+          (if (= index limit)
               (reverse result)
               (loop (+ index 1) (cons (make-slot index) result)))))
 
@@ -136,20 +180,39 @@
                (di (fresh-bounded-int
                     (string-append stem "_index") 0 20)))))
 
-      ;; One canonical Value entry is enough to represent the selected asset,
-      ;; while keeping CurrencySymbol, TokenName, and quantity independent.
-      ;; A singleton map is sorted by construction.
-      (define (value stem quantity-lower quantity-upper)
-        (let ((currency (db (fresh-bytes (string-append stem "_cs"))))
+      ;; A TxOut Value starts with the mandatory Ada entry followed by one
+      ;; non-Ada asset.  The production validator deliberately drops that first
+      ;; entry before walking programmable policies, so a singleton TxOut Value
+      ;; would describe no programmable token at all.  Mint has no Ada entry.
+      (define empty-bytes (smt-bytes (make-bytevector 0)))
+      (define ada-entry
+        (lambda (stem)
+          (list
+           (db empty-bytes)
+           (dmap
+            (list
+             (list
+              (db empty-bytes)
+              (di
+               (fresh-bounded-int
+                (string-append stem "_lovelace") 1 100000000))))))))
+      (define (asset-entry stem quantity-lower quantity-upper)
+        (let ((currency
+               (db (fresh-nonempty-bytes (string-append stem "_cs"))))
               (token (db (fresh-bytes (string-append stem "_tn"))))
               (quantity
                (di
                 (fresh-bounded-int
                  (string-append stem "_quantity")
                  quantity-lower quantity-upper))))
-          (dmap (list (list currency (dmap (list (list token quantity))))))))
+          (list currency (dmap (list (list token quantity))))))
+      (define (tx-out-value stem quantity-lower quantity-upper)
+        (dmap
+         (list (ada-entry stem)
+               (asset-entry stem quantity-lower quantity-upper))))
+      (define (mint-value stem quantity-lower quantity-upper)
+        (dmap (list (asset-entry stem quantity-lower quantity-upper))))
 
-      (define no-output-datum (dconstr 0 '()))
       (define no-reference-script (dconstr 1 '()))
       (define (inline-output-datum stem)
         (dconstr 2 (list (fresh-data (string-append stem "_datum")))))
@@ -157,8 +220,8 @@
         (dconstr
          0
          (list address
-               (value (string-append stem "_value")
-                      quantity-lower quantity-upper)
+               (tx-out-value (string-append stem "_value")
+                             quantity-lower quantity-upper)
                output-datum
                no-reference-script)))
       (define (tx-in-info stem reference-input?)
@@ -171,30 +234,38 @@
                (string-append stem "_resolved")
                (reference-address (string-append stem "_address"))
                (inline-output-datum stem)
-               0 40)
+               1 40)
               (tx-out
                (string-append stem "_resolved")
                (script-wallet-address (string-append stem "_address"))
-               no-output-datum
-               0 40)))))
+               (inline-output-datum stem)
+               1 40)))))
       (define (ordinary-output stem)
         (tx-out stem
                 (script-wallet-address (string-append stem "_address"))
-                no-output-datum 0 40))
+                (inline-output-datum stem) 1 40))
 
+      (define collection-limits
+        (ledger-symbolic-collection-limits maximum))
+      (define input-limit (list-ref collection-limits 0))
+      (define output-limit (list-ref collection-limits 1))
+      (define reference-input-limit (list-ref collection-limits 2))
+      (define datum-limit (list-ref collection-limits 3))
       (define input-length
-        (fresh-bounded-int "inputs_length" 0 maximum))
+        (fresh-bounded-int "inputs_length" 0 input-limit))
       (define reference-input-length
-        (fresh-bounded-int "reference_inputs_length" 0 maximum))
+        (fresh-bounded-int
+         "reference_inputs_length" 0 reference-input-limit))
       (define output-length
-        (fresh-bounded-int "outputs_length" 0 maximum))
+        (fresh-bounded-int "outputs_length" 0 output-limit))
       (define datum-length
-        (fresh-bounded-int "datums_length" 0 maximum))
+        (fresh-bounded-int "datums_length" 0 datum-limit))
 
       (define inputs
         (symbolic-prefix-list
          input-length
          (make-slots
+          input-limit
           (lambda (index)
             (tx-in-info
              (string-append "input_" (number->string index)) #f)))))
@@ -202,6 +273,7 @@
         (symbolic-prefix-list
          reference-input-length
          (make-slots
+          reference-input-limit
           (lambda (index)
             (tx-in-info
              (string-append "reference_input_" (number->string index))
@@ -210,11 +282,13 @@
         (symbolic-prefix-list
          output-length
          (make-slots
+          output-limit
           (lambda (index)
             (ordinary-output
              (string-append "output_" (number->string index)))))))
       (define datum-entries
         (make-slots
+         datum-limit
          (lambda (index)
            (let ((stem (string-append "datum_" (number->string index))))
              (list (db (fresh-bytes (string-append stem "_hash")))
@@ -241,7 +315,7 @@
                (dconstr 0 (list (dconstr 2 '()) (dconstr 1 '()))))))
       (define signatories
         (dlist (list (db (fresh-bytes "signatory")))))
-      (define mint (value "mint" -20 20))
+      (define mint (mint-value "mint" -20 20))
       (define tx-info
         (dconstr
          0
@@ -263,9 +337,9 @@
           (dconstr 1 '())               ; current treasury: Nothing
           (dconstr 1 '()))))            ; treasury donation: Nothing
 
-      ;; Preserve the existing WSC-specific symbolic boundary: the outer
-      ;; TransferAct constructor is known, while proof lists and protocol datum
-      ;; payloads are still decoded by the real production UPLC.
+      ;; Preserve the WSC-specific symbolic boundary: the outer TransferAct
+      ;; constructor is known, while its proof elements and every protocol
+      ;; datum payload remain arbitrary bounded Data decoded by production UPLC.
       (define transfer-redeemer
         (dconstr
          0
@@ -274,7 +348,10 @@
           (d-list (fresh-data-list "transfer_withdrawal_indices"))
           (d-list (fresh-data-list "owner_withdrawal_indices"))
           (d-list (fresh-data-list "mint_proofs"))
-          (di (fresh-bounded-int "params_reference_index" 0 maximum)))))
+          (di
+           (fresh-bounded-int
+            "params_reference_index" 0
+            (max 0 (- reference-input-limit 1)))))))
       (define script-info
         (dconstr 2 (list (script-credential "rewarding_credential"))))
       (define context-expression
