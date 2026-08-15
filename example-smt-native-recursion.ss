@@ -2,8 +2,9 @@
 ;;;
 ;;; This is one ordinary, fully named UPLC AST.  There are no pre-extracted
 ;;; Scheme functions or hand-written SMT definitions: `smt-compile-bool-true`
-;;; normalizes it, discovers both pfixHoisted/Z applications, compiles their
-;;; UPLC bodies, and emits one `define-funs-rec` group automatically.
+;;; closure-converts it, discovers the finite call targets, compiles every UPLC
+;;; body once, and emits dependency-ordered `define-fun`/`define-funs-rec`
+;;; components automatically.
 ;;;
 ;;; Run from the repository root with:
 ;;;   CHEZSCHEMELIBDIRS=src:vendor/chez-srfi \
@@ -15,6 +16,10 @@
         (plutuss smt syntax)
         (prefix (plutuss smt compiler query) query:)
         (prefix (plutuss smt compiler validation) validation:))
+
+;; Keep the demo bounded when recursive SMT reasoning is inconclusive.  The
+;; compilation metrics are printed before the solver is invoked.
+(z3-command "z3 -T:30 -smt2 -in")
 
 (define (variable name) (vector 'var name))
 (define (lambda-term name body) (vector 'lam name body))
@@ -147,6 +152,15 @@
                   declarations script))
             (and script
                  (validation:output-accepted? declarations script)))
+    (printf "validation detail: solver-control=~s assertion-renderer=~s declaration-renderer=~s declaration-sort=~s declaration-input=~s names=~s\n"
+            (and script
+                 (validation:generated-solver-control-safe? script))
+            (and script
+                 (validation:generated-assertions-renderer-safe? script))
+            (validation:declarations-renderer-safe? declarations)
+            (validation:declarations-sort-safe? declarations)
+            (validation:declarations-input-safe? declarations)
+            (validation:declaration-names-distinct? declarations))
     (when script
       (let loop ((commands (smt-script-commands script)) (index 0))
         (unless (null? commands)
@@ -169,16 +183,26 @@
                 (lambda (group)
                   (length (smt-command-recursive-declarations group)))
                 recursive-groups)))
-       (result (solve-compiled-query compiled)))
+       (acyclic-function-count
+        (length
+         (filter
+          (lambda (command)
+            (eq? (smt-command-tag command) 'define-fun))
+          commands)))
+       (smt-bytes (string-length (compiled-query-smtlib compiled))))
   (display "native recursive groups: ")
   (write (length recursive-groups))
   (newline)
   (display "generated recursive functions: ")
   (write recursive-function-count)
   (newline)
-  (display "SMT-LIB bytes: ")
-  (write (string-length (compiled-query-smtlib compiled)))
+  (display "generated acyclic functions: ")
+  (write acyclic-function-count)
   (newline)
-  (display "Z3 status: ")
-  (write (and result (z3-result-status result)))
-  (newline))
+  (display "SMT-LIB bytes: ")
+  (write smt-bytes)
+  (newline)
+  (let ((result (solve-compiled-query compiled)))
+    (display "Z3 status: ")
+    (write (and result (z3-result-status result)))
+    (newline)))

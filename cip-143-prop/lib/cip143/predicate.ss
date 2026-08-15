@@ -8,6 +8,9 @@
           programmable-token-violation-predicate/observed
           programmable-token-input-covers-output?
           programmable-token-quantities
+          programmable-token-quantities-for-policy
+          programmable-token-property-holds?
+          programmable-token-property-violation?
           transfer-directory-currency-symbol
           script-context-list-counts)
   (import (chezscheme)
@@ -29,6 +32,14 @@
   (define self #f)
   (define entries #f)
   (define entry #f)
+  (define proofs #f)
+  (define outputs #f)
+  (define outer-entries #f)
+  (define token-entries #f)
+  (define proof-entry #f)
+  (define output-entry #f)
+  (define policy-entry #f)
+  (define token-entry #f)
 
   (define pfix-hoisted
     (uplc
@@ -42,6 +53,18 @@
   (define (variable-term name) (vector 'var name))
   (define (bind-term name value body)
     (vector 'app (vector 'lam name body) value))
+
+  (define (apply-terms function arguments)
+    (fold-left
+     (lambda (current argument) (vector 'app current argument))
+     function arguments))
+
+  (define (lambda-terms names body)
+    (fold-right (lambda (name current) (vector 'lam name current))
+                body names))
+
+  (define (lazy-if-term condition yes no)
+    (uplc (lazy-if ,condition ,yes ,no)))
 
   (define (builtin1 name argument)
     (case name
@@ -107,6 +130,9 @@
   (define (bool-not value)
     (uplc (lazy-if ,value ,false-term ,true-term)))
 
+  (define (lazy-or left right)
+    (uplc (lazy-if ,left ,true-term ,right)))
+
   (define (and-all predicates)
     (fold-right lazy-and true-term predicates))
 
@@ -164,30 +190,38 @@
   ;; The production validator authenticates this node using the directory NFT
   ;; before our property result is sequenced, so the predicate does not trust an
   ;; arbitrary reference-input datum.
-  (define (transfer-directory-currency-symbol context)
-    (let* ((tx-info (data-field context 0))
-           (reference-inputs
-            (builtin1 'unListData (data-field tx-info 1)))
-           (transfer-redeemer (data-field context 1))
-           (transfer-proof-indices
-            (builtin1 'unListData (data-field transfer-redeemer 0)))
-           (directory-reference-index
-            (builtin1 'unIData (uplc-list-head transfer-proof-indices)))
-           (directory-reference-input
-            (list-at reference-inputs directory-reference-index))
+  (define (directory-currency-symbol-at-reference-inputs
+           reference-inputs proof-index)
+    (let* ((directory-reference-input
+            (list-at reference-inputs proof-index))
            (directory-output (data-field directory-reference-input 1))
            (inline-output-datum (data-field (data-field directory-output 2) 0))
            (directory-node-fields (builtin1 'unListData inline-output-datum))
            (directory-key (uplc-list-head directory-node-fields)))
       (builtin1 'unBData directory-key)))
 
-  (define (programmable-token-quantities context token-name)
+  (define (directory-currency-symbol-at-proof context proof-index)
+    (let* ((tx-info (data-field context 0))
+           (reference-inputs
+            (builtin1 'unListData (data-field tx-info 1))))
+      (directory-currency-symbol-at-reference-inputs
+       reference-inputs proof-index)))
+
+  (define (transfer-directory-currency-symbol context)
+    (let* ((transfer-redeemer (data-field context 1))
+           (transfer-proof-indices
+            (builtin1 'unListData (data-field transfer-redeemer 0)))
+           (directory-reference-index
+            (builtin1 'unIData (uplc-list-head transfer-proof-indices))))
+      (directory-currency-symbol-at-proof
+       context directory-reference-index)))
+
+  (define (programmable-token-quantities-for-policy
+           context programmable-currency-symbol token-name)
     (let* ((tx-info (data-field context 0))
            (inputs (builtin1 'unListData (data-field tx-info 0)))
            (outputs (builtin1 'unListData (data-field tx-info 2)))
-           (mint (data-field tx-info 4))
-           (programmable-currency-symbol
-            (transfer-directory-currency-symbol context)))
+           (mint (data-field tx-info 4)))
       (values
        (sum-tx-out-list
         programmable-currency-symbol token-name inputs #t)
@@ -195,6 +229,241 @@
         programmable-currency-symbol token-name outputs #f)
        (value-quantity
         programmable-currency-symbol token-name mint))))
+
+  (define (programmable-token-quantities context token-name)
+    (let ((programmable-currency-symbol
+            (transfer-directory-currency-symbol context)))
+      (programmable-token-quantities-for-policy
+       context programmable-currency-symbol token-name)))
+
+  ;; Search for a violation without introducing a second SMT variable for a
+  ;; token name.  TransferAct carries one authenticated directory-node index
+  ;; per programmable input policy.  For every policy reached through that
+  ;; proof list, walk every output Value and use each token-name entry under the
+  ;; policy as a candidate.  Output Values are checked as positive canonical
+  ;; Ledger Values by `(cip143 uplc-script-context)`, so any violation with a
+  ;; positive output quantity necessarily appears in this walk.
+  (define (programmable-token-property-violation? context)
+    (let* ((tx-info (data-field context 0))
+           (inputs-list (builtin1 'unListData (data-field tx-info 0)))
+           (reference-inputs-list
+            (builtin1 'unListData (data-field tx-info 1)))
+           (outputs-list (builtin1 'unListData (data-field tx-info 2)))
+           (mint-value (data-field tx-info 4))
+           (transfer-redeemer (data-field context 1))
+           (proof-list
+            (builtin1 'unListData (data-field transfer-redeemer 0)))
+           (inputs-name "property_inputs")
+           (reference-inputs-name "property_reference_inputs")
+           (outputs-name "property_outputs")
+           (mint-name "property_mint")
+           (proofs-name "property_proofs")
+           (sum-inputs-name "property_sum_inputs")
+           (sum-outputs-name "property_sum_outputs")
+           (scan-tokens-name "property_scan_tokens")
+           (scan-policies-name "property_scan_policies")
+           (scan-outputs-name "property_scan_outputs")
+           (scan-proofs-name "property_scan_proofs"))
+      (define (fixed functional)
+        (vector 'app pfix-hoisted functional))
+      (define (sum-functional input?)
+        (let* ((self-name
+                (if input? "property_sum_input_self"
+                    "property_sum_output_self"))
+               (policy-name
+                (if input? "property_sum_input_policy"
+                    "property_sum_output_policy"))
+               (token-name
+                (if input? "property_sum_input_token"
+                    "property_sum_output_token"))
+               (remaining-name
+                (if input? "property_sum_input_remaining"
+                    "property_sum_output_remaining"))
+               (entry-name
+                (if input? "property_sum_input_entry"
+                    "property_sum_output_entry"))
+               (self-var (variable-term self-name))
+               (policy-var (variable-term policy-name))
+               (token-var (variable-term token-name))
+               (remaining-var (variable-term remaining-name))
+               (entry-var (variable-term entry-name))
+               (entry-value
+                (if input?
+                    (data-field (data-field entry-var 1) 1)
+                    (data-field entry-var 1))))
+          (lambda-terms
+           (list self-name policy-name token-name remaining-name)
+           (lazy-if-term
+            (builtin1 'nullList remaining-var)
+            (int-term 0)
+            (bind-term
+             entry-name (builtin1 'headList remaining-var)
+             (int-add
+              (value-quantity policy-var token-var entry-value)
+              (apply-terms
+               self-var
+               (list policy-var token-var
+                     (builtin1 'tailList remaining-var)))))))))
+      (define (token-scan-functional)
+        (let* ((self-name "property_token_self")
+               (policy-name "property_token_policy")
+               (remaining-name "property_token_remaining")
+               (entry-name "property_token_entry")
+               (token-name "property_candidate_token")
+               (self-var (variable-term self-name))
+               (policy-var (variable-term policy-name))
+               (remaining-var (variable-term remaining-name))
+               (entry-var (variable-term entry-name))
+               (token-var (variable-term token-name))
+               (input-quantity
+                (apply-terms
+                 (variable-term sum-inputs-name)
+                 (list policy-var token-var
+                       (variable-term inputs-name))))
+               (output-quantity
+                (apply-terms
+                 (variable-term sum-outputs-name)
+                 (list policy-var token-var
+                       (variable-term outputs-name))))
+               (mint-quantity
+                (value-quantity
+                 policy-var token-var (variable-term mint-name))))
+          (lambda-terms
+           (list self-name policy-name remaining-name)
+           (lazy-if-term
+            (builtin1 'nullList remaining-var)
+            false-term
+            (bind-term
+             entry-name (builtin1 'headList remaining-var)
+             (bind-term
+              token-name
+              (builtin1 'unBData (pair-first entry-var))
+              (lazy-if-term
+               ;; Negation of the requested property:
+               ;;   input + mint >= output
+               (int-less?
+                (int-add input-quantity mint-quantity)
+                output-quantity)
+               true-term
+               (apply-terms
+                self-var
+                (list policy-var
+                      (builtin1 'tailList remaining-var))))))))))
+      (define (policy-scan-functional)
+        (let* ((self-name "property_policy_self")
+               (policy-name "property_policy_target")
+               (remaining-name "property_policy_remaining")
+               (entry-name "property_policy_entry")
+               (self-var (variable-term self-name))
+               (policy-var (variable-term policy-name))
+               (remaining-var (variable-term remaining-name))
+               (entry-var (variable-term entry-name)))
+          (lambda-terms
+           (list self-name policy-name remaining-name)
+           (lazy-if-term
+            (builtin1 'nullList remaining-var)
+            false-term
+            (bind-term
+             entry-name (builtin1 'headList remaining-var)
+             (lazy-if-term
+              (bytes-equal?
+               policy-var
+               (builtin1 'unBData (pair-first entry-var)))
+              (apply-terms
+               (variable-term scan-tokens-name)
+               (list policy-var
+                     (builtin1 'unMapData (pair-second entry-var))))
+              (apply-terms
+               self-var
+               (list policy-var
+                     (builtin1 'tailList remaining-var)))))))))
+      (define (output-scan-functional)
+        (let* ((self-name "property_output_self")
+               (policy-name "property_output_policy")
+               (remaining-name "property_output_remaining")
+               (entry-name "property_output_entry")
+               (self-var (variable-term self-name))
+               (policy-var (variable-term policy-name))
+               (remaining-var (variable-term remaining-name))
+               (entry-var (variable-term entry-name)))
+          (lambda-terms
+           (list self-name policy-name remaining-name)
+           (lazy-if-term
+            (builtin1 'nullList remaining-var)
+            false-term
+            (bind-term
+             entry-name (builtin1 'headList remaining-var)
+             (lazy-if-term
+              (apply-terms
+               (variable-term scan-policies-name)
+               (list policy-var
+                     (builtin1 'unMapData (data-field entry-var 1))))
+              true-term
+              (apply-terms
+               self-var
+               (list policy-var
+                     (builtin1 'tailList remaining-var)))))))))
+      (define (proof-scan-functional)
+        (let* ((self-name "property_proof_self")
+               (remaining-name "property_proof_remaining")
+               (entry-name "property_proof_entry")
+               (policy-name "property_candidate_policy")
+               (self-var (variable-term self-name))
+               (remaining-var (variable-term remaining-name))
+               (entry-var (variable-term entry-name))
+               (policy-var (variable-term policy-name)))
+          (lambda-terms
+           (list self-name remaining-name)
+           (lazy-if-term
+            (builtin1 'nullList remaining-var)
+            false-term
+            (bind-term
+             entry-name (builtin1 'headList remaining-var)
+             (bind-term
+              policy-name
+              (directory-currency-symbol-at-reference-inputs
+               (variable-term reference-inputs-name)
+               (builtin1 'unIData entry-var))
+              (lazy-if-term
+               (apply-terms
+                (variable-term scan-outputs-name)
+                (list policy-var (variable-term outputs-name)))
+               true-term
+               (apply-terms
+                self-var
+                (list (builtin1 'tailList remaining-var))))))))))
+      ;; Every fixed point is bound outside every other recursive body.  This
+      ;; is the recognizer-friendly UPLC equivalent of local mutually nested
+      ;; helpers: recursive bodies call previously bound functions but never
+      ;; construct another fixed point during a recursive step.
+      (bind-term
+       inputs-name inputs-list
+       (bind-term
+        reference-inputs-name reference-inputs-list
+        (bind-term
+         outputs-name outputs-list
+         (bind-term
+          mint-name mint-value
+          (bind-term
+           proofs-name proof-list
+           (bind-term
+            sum-inputs-name (fixed (sum-functional #t))
+            (bind-term
+             sum-outputs-name (fixed (sum-functional #f))
+             (bind-term
+              scan-tokens-name (fixed (token-scan-functional))
+              (bind-term
+               scan-policies-name (fixed (policy-scan-functional))
+               (bind-term
+                scan-outputs-name (fixed (output-scan-functional))
+                (bind-term
+                 scan-proofs-name (fixed (proof-scan-functional))
+                 (apply-terms
+                  (variable-term scan-proofs-name)
+                  (list (variable-term proofs-name))))))))))))))))
+
+  (define (programmable-token-property-holds? context)
+    (bool-not (programmable-token-property-violation? context)))
 
   (define (programmable-token-input-covers-output? context token-name)
     (call-with-values

@@ -148,8 +148,9 @@
   ;; Verify that a lambda-lifted body refers only to its self value, lifted
   ;; first-order captures, ordinary arguments, and binders introduced inside
   ;; the body. Higher-order captures are handled separately: closed forced
-  ;; builtin aliases are inlined, while other function-valued captures make
-  ;; discovery conservatively fall back to bounded evaluation.
+  ;; builtin aliases and already discovered native recursion references are
+  ;; inlined, while other function-valued captures make discovery
+  ;; conservatively fall back to bounded evaluation.
   (define (body-closed-over-locals? body local-count)
     (define (walk term nested)
       (and (vector? term) (> (vector-length term) 0)
@@ -159,7 +160,7 @@
                    (integer? (vector-ref term 1))
                    (> (vector-ref term 1) 0)
                    (<= (vector-ref term 1) (+ local-count nested))))
-             ((con builtin uerror) #t)
+             ((con builtin uerror rec-ref) #t)
              ((lam)
               (and (= (vector-length term) 3)
                    (walk (vector-ref term 2) (+ nested 1))))
@@ -200,7 +201,7 @@
            (let ((index (vector-ref term 1)))
              (when (> index (+ user-arity 1 nested))
                (record! (- index user-arity 1 nested)))))
-          ((con builtin uerror) (void))
+          ((con builtin uerror rec-ref) (void))
           ((lam) (walk (vector-ref term 2) (+ nested 1)))
           ((delay force) (walk (vector-ref term 1) nested))
           ((app)
@@ -348,7 +349,7 @@
              #t)
             (else
              (case (vector-ref term 0)
-               ((var con builtin uerror) #t)
+               ((var con builtin uerror rec-ref) #t)
                ((lam) (walk (vector-ref term 2) (+ nested 1) #f))
                ((delay force) (walk (vector-ref term 1) nested #f))
                ((app)
@@ -409,8 +410,9 @@
   ;; to ordinary capture analysis and are lambda-lifted as first-order SMT
   ;; parameters.
   ;;
-  ;; Closed, fully-forced builtin aliases use the same path.  DISTANCE is the
-  ;; number of binders between the alias's defining environment and its use.
+  ;; Closed, fully-forced builtin aliases and compiler-created native
+  ;; recursion values use the same path. DISTANCE is the number of binders
+  ;; between the alias's defining environment and its use.
   (define (static-alias-term alias distance)
     (and
      (vector? alias)
@@ -419,6 +421,14 @@
      (case (vector-ref alias 0)
        ((static-builtin) (vector-ref alias 1))
        ((static-lambda)
+        (shift-free-variables
+         (vector-ref alias 1)
+         (+ distance
+            (if (= (vector-length alias) 3)
+                (vector-ref alias 2)
+                0))
+         0))
+       ((static-native-recursion)
         (shift-free-variables
          (vector-ref alias 1)
          (+ distance
@@ -723,6 +733,18 @@
           (and (bdesc? builtin)
                (= forces (bdesc-forces builtin)))))
        (else #f))))
+
+  ;; A partially applied private recursion reference is a compiler-known
+  ;; function value. Discovery has already lambda-lifted its first-order
+  ;; captures and all generated definitions live in one define-funs-rec group,
+  ;; so another recursive helper may call it directly without encoding a
+  ;; higher-order closure in SMT Val.
+  (define (native-recursion-function-value? term)
+    (let* ((spine (application-spine term))
+           (head (car spine))
+           (arguments (cdr spine)))
+      (and (native-recursion-ref? head)
+           (< (length arguments) (native-recursion-ref-arity head)))))
 
   (define (application-spine term)
     (let loop ((current term) (arguments '()))
@@ -1033,7 +1055,11 @@
     ;; Call-site specialization can inline a predicate closure into a strict
     ;; list scan.  Such specialized bodies remain small enough to compile
     ;; structurally, but can exceed the older generic-helper cutoff.
-    (define native-body-node-limit 512)
+    ;; Closure conversion emits each accepted body once, so the old 512-node
+    ;; guard against outcome-tree expansion is unnecessarily restrictive for
+    ;; this backend.  Retain a generous circuit breaker for pathological input
+    ;; while allowing production Plutarch fixed points to be recognized.
+    (define native-body-node-limit 4096)
     (define (body-node-count root)
       (define (walk current)
         (+ 1
@@ -1052,24 +1078,44 @@
            (<= (body-node-count (native-recursion-binding-body binding))
                native-body-node-limit)
            binding))
+    (define (trace-candidate kind binding)
+      (when (getenv "PLUTUSS_RECURSION_DIAGNOSTICS")
+        (fprintf
+         (current-error-port)
+         "native recursion candidate kind=~a accepted-before-budget=~s~a\n"
+         kind (and binding #t)
+         (if binding
+             (format " body-nodes=~a"
+                     (body-node-count
+                      (native-recursion-binding-body binding)))
+             "")))
+      binding)
     (and (node? term 'app 3)
          (let ((left (vector-ref term 1))
                (right (vector-ref term 2)))
            (cond
             ((uplc-alpha=? left canonical-hoisted-fix)
              (within-budget
-              (binding-from-functional id 'pfixHoisted right aliases)))
+              (trace-candidate
+               'pfixHoisted
+               (binding-from-functional id 'pfixHoisted right aliases))))
             ((uplc-alpha=? left canonical-pfix-left)
              (within-budget
-              (binding-from-redex-lambda id 'pfix right aliases)))
+              (trace-candidate
+               'pfix
+               (binding-from-redex-lambda id 'pfix right aliases))))
             ((and (node? left 'lam 3) (uplc-alpha=? left right))
              (within-budget
-              (binding-from-redex-lambda id 'pfixInline left aliases)))
+              (trace-candidate
+               'pfixInline
+               (binding-from-redex-lambda id 'pfixInline left aliases))))
             ((and (node? left 'var 2)
                   (eq? (alias-ref aliases (vector-ref left 1))
                        'hoisted-fix))
              (within-budget
-              (binding-from-functional id 'pfixHoisted right aliases)))
+              (trace-candidate
+               'pfixHoistedAlias
+               (binding-from-functional id 'pfixHoisted right aliases))))
             (else #f)))))
 
   (define (native-recursion-discover term)
@@ -1198,6 +1244,10 @@
                             (cond
                              ((closed-forced-builtin-value? argument)
                               (immutable-vector 'static-builtin argument))
+                             ((native-recursion-function-value? argument)
+                              (immutable-vector
+                               'static-native-recursion
+                               argument (- index 1)))
                              ((node? argument 'lam 3)
                               (immutable-vector
                                'static-lambda argument (- index 1)))
@@ -1223,9 +1273,10 @@
                     (cons 'hoisted-fix aliases)))
              (vector-ref current 2)))
            ;; Retain the value bound by a final UPLC lambda application when
-           ;; it is a closed, fully-forced builtin.  If a recursive body later
-           ;; captures it, extraction inlines it instead of pretending that
-           ;; an SMT Val formal can be applied as a function.
+           ;; it is a closed, fully-forced builtin or a compiler-created
+           ;; native recursion value. If a recursive body later captures it,
+           ;; extraction inlines it instead of pretending that an SMT Val
+           ;; formal can be applied as a function.
            ((and (node? current 'app 3)
                  (node? (vector-ref current 1) 'lam 3))
             (let* ((raw-argument (vector-ref current 2))
@@ -1243,6 +1294,8 @@
                     (cond
                      ((closed-forced-builtin-value? argument)
                       (immutable-vector 'static-builtin argument))
+                     ((native-recursion-function-value? argument)
+                      (immutable-vector 'static-native-recursion argument))
                      (lambda-argument?
                       (immutable-vector 'static-lambda argument))
                      (else #f))))

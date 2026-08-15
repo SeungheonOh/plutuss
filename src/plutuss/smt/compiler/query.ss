@@ -59,6 +59,7 @@
           (plutuss smt compiler value)
           (plutuss smt compiler declarations)
           (plutuss smt compiler evaluation)
+          (plutuss smt compiler closure)
           (plutuss smt compiler prelude))
 
   ;;; ---- Observable CEK result expectations -----------------------------
@@ -192,7 +193,7 @@
   (define (constructor-value-guard value)
     (case (sym-value-tag value)
       ((constructor) smt-true)
-      ((dynamic)
+      ((dynamic runtime)
        ;; Match Lean's `SExpr.isCtor "VConstr"`: SMT-LIB datatype testers
        ;; use the indexed `(_ is VConstr)` head, not an undeclared
        ;; `is-VConstr` function symbol.
@@ -200,7 +201,9 @@
       (else smt-false)))
 
   (define (first-order-value-guard value)
-    (if (encode-symbolic-value value) smt-true smt-false))
+    (if (eq? (sym-value-tag value) 'runtime)
+        (smt-app "val_valid" (list (vector-ref value 1)))
+        (if (encode-symbolic-value value) smt-true smt-false)))
 
   (define (value-kind-guard value kind)
     (case kind
@@ -565,6 +568,16 @@
      (immutable definitions compiled-assertion-set-definitions)
      (immutable next-prefix compiled-assertion-set-next-prefix)))
 
+  ;; Prefer whole-program closure conversion.  It emits every lambda/delay
+  ;; once and represents all higher-order control flow with finite compiler
+  ;; code IDs.  Unsupported corners fall back atomically to the established
+  ;; syntactic native-recursion/bounded evaluator.
+  (define (evaluate/automatic prefix fuel environment term)
+    (or (symbolic-evaluate/closure-converted
+         prefix fuel environment term)
+        (symbolic-evaluate/automatic-recursion
+         prefix fuel environment term)))
+
   (define (compile-assertions/automatic declarations assertions start-prefix)
     (let ((environment (declarations->environment declarations)))
       (let loop ((remaining assertions) (prefix start-prefix)
@@ -574,7 +587,7 @@
              (reverse conditions) definitions prefix)
             (let* ((assertion (car remaining))
                    (evaluation
-                    (symbolic-evaluate/automatic-recursion
+                    (evaluate/automatic
                      prefix
                      (uplc-assertion-fuel assertion)
                      environment
@@ -589,10 +602,14 @@
                (append definitions
                        (automatic-evaluation-definitions evaluation))))))))
 
-  (define (recursive-definition-bodies definitions)
+  (define (generated-definition-bodies definitions)
     (apply append
            (map (lambda (definition)
-                  (or (smt-command-recursive-bodies definition) '()))
+                  (case (smt-command-tag definition)
+                    ((define-fun) (list (vector-ref definition 4)))
+                    ((define-funs-rec)
+                     (smt-command-recursive-bodies definition))
+                    (else '())))
                 definitions)))
 
   ;; This is syntax, not an opaque renderer fragment.
@@ -612,7 +629,7 @@
 
   (define (script-with-tactic-and-definitions
            tactic-form declarations definitions assertions)
-    (let (;; Recursive bodies are definitions, not assertions, but their
+    (let (;; Generated bodies are definitions, not assertions, but their
           ;; builtin/projection vocabulary must participate in structural
           ;; prelude slicing.
           (prelude-expressions
@@ -620,7 +637,7 @@
             (apply append
                    (map symbolic-declaration-assumptions declarations))
             (grouped-assertions assertions)
-            (recursive-definition-bodies definitions))))
+            (generated-definition-bodies definitions))))
       (make-smt-command-script
        (append
         (compiler-prelude-commands-for-assertions prelude-expressions)
@@ -663,7 +680,7 @@
 
   (define (script-for expectation fuel declarations term)
     (let ((evaluation
-           (symbolic-evaluate/automatic-recursion
+           (evaluate/automatic
             0 fuel (declarations->environment declarations) term)))
       (script-with-definitions
        declarations
@@ -677,7 +694,7 @@
     (let* ((compiled
             (compile-assertions/automatic declarations assertions 0))
            (target
-            (symbolic-evaluate/automatic-recursion
+            (evaluate/automatic
              (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term)))
       (script-with-definitions
@@ -699,7 +716,7 @@
     (let* ((compiled
             (compile-assertions/automatic declarations assertions 0))
            (target
-            (symbolic-evaluate/automatic-recursion
+            (evaluate/automatic
              (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term)))
       (script-with-definitions
@@ -724,7 +741,7 @@
     (let* ((compiled
             (compile-assertions/automatic declarations assertions 0))
            (target
-            (symbolic-evaluate/automatic-recursion
+            (evaluate/automatic
              (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term))
            (assertion-conditions
@@ -750,7 +767,7 @@
     (let* ((compiled
             (compile-assertions/automatic declarations assertions 0))
            (target
-            (symbolic-evaluate/automatic-recursion
+            (evaluate/automatic
              (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term))
            (assertion-conditions

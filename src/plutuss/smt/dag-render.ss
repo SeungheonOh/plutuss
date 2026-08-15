@@ -64,6 +64,23 @@
                      (string-append result " " item))
                    (car strings) (cdr strings))))
 
+  ;; SMT-LIB Boolean conjunction/disjunction are variadic.  The compiler IR
+  ;; deliberately keeps them binary for local simplification, but preserving
+  ;; an unshared binary ladder in text only adds parser nodes and parentheses.
+  ;; Stop at a shared child so this rendering-only flattening never duplicates
+  ;; a DAG node or changes its let scope.
+  (define (flatten-boolean-arguments name arguments references)
+    (define (flatten argument)
+      (if (and (eq? (smt-expr-tag argument) 'app)
+               (string=? (vector-ref argument 1) name)
+               (not (should-bind? references argument)))
+          (apply append
+                 (map flatten (vector-ref argument 2)))
+          (list argument)))
+    (if (or (string=? name "and") (string=? name "or"))
+        (apply append (map flatten arguments))
+        arguments))
+
   (define (render-shared identifiers references may-reference? expression)
     (if (and may-reference? (should-bind? references expression))
         (let ((name (hashtable-ref identifiers expression #f)))
@@ -71,7 +88,11 @@
         (case (smt-expr-tag expression)
           ((app)
            (let ((name (vector-ref expression 1))
-                 (arguments (vector-ref expression 2)))
+                 (arguments
+                  (flatten-boolean-arguments
+                   (vector-ref expression 1)
+                   (vector-ref expression 2)
+                   references)))
              (if (null? arguments) name
                  (string-append
                   "(" name " "
@@ -91,17 +112,32 @@
                            (vector-ref expression 3)) ")"))
           (else (smt-render-expr expression)))))
 
+  (define compact-name-digits
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+  (define (compact-natural value)
+    (let ((base (string-length compact-name-digits)))
+      (let loop ((remaining value) (digits '()))
+        (let* ((quotient (div remaining base))
+               (remainder (mod remaining base))
+               (next (cons (string-ref compact-name-digits remainder)
+                           digits)))
+          (if (= quotient 0)
+              (list->string next)
+              (loop quotient next))))))
+
   (define (fresh-name used-names next)
     (let loop ((identifier next))
-      (let ((bare (string-append "moist.dag." (number->string identifier)))
-            (quoted
-             (string-append "|moist.dag." (number->string identifier) "|")))
-        (if (or (hashtable-ref used-names bare #f)
-                (hashtable-ref used-names quoted #f))
+      ;; `$` is a legal SMT-LIB simple-symbol initial character, so `$` plus a
+      ;; base-62 counter needs no quoting.  Large generated queries reference
+      ;; these names millions of times; keeping the old `|moist.dag.N|` debug
+      ;; prefix dominated their serialized size.
+      (let ((name (string-append "$" (compact-natural identifier))))
+        (if (hashtable-ref used-names name #f)
             (loop (+ identifier 1))
             (begin
-              (hashtable-set! used-names quoted #t)
-              (values quoted (+ identifier 1)))))))
+              (hashtable-set! used-names name #t)
+              (values name (+ identifier 1)))))))
 
   ;; A binding is (name . rendered-rhs).
   (define (build-bindings root references used-names)

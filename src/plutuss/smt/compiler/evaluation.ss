@@ -13,6 +13,7 @@
    symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin
    automatic-evaluation? automatic-evaluation-outcomes
    automatic-evaluation-definitions automatic-evaluation-native?
+   make-automatic-evaluation
    symbolic-evaluate/automatic-recursion)
   (import (chezscheme)
           (plutuss builtins)

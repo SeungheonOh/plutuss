@@ -10,7 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DAG_NAME = re.compile(r"\|moist\.dag\.(\d+)\|")
+# Accept current compact `$<base62>` names and legacy debug artifacts.  The
+# symbol-boundary guards keep compiler names such as `$rec$...` and `$u$...`
+# out of parameterized-expression matching.
+DAG_NAME = re.compile(
+    r"(?:\|moist\.dag\.\d+\|"
+    r"|(?<![A-Za-z0-9_.$])\$[0-9A-Za-z]+(?![A-Za-z0-9_.$]))"
+)
 
 
 def skip_space(text: str, index: int) -> int:
@@ -148,7 +154,7 @@ def main() -> None:
     args = parser.parse_args()
 
     text = args.query.read_text(encoding="utf-8")
-    marker = "\n(assert (let ((|moist.dag.0|"
+    marker = "\n(assert (let (("
     assertion = text.rfind(marker)
     if assertion < 0:
         raise SystemExit("final DAG-rendered assertion not found")

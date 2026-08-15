@@ -53,6 +53,142 @@ lengths are never used as token amounts. In `ledger-symbolic-context`, the
 three transaction collections are independently capped at 20 cells by static
 SMT schema fuel. This bound is independent of CEK-fuel semantics.
 
+## One-Data, UPLC-owned domain experiment
+
+`run-uplc-property.ss` is the closest implementation of the requested query.
+SMT receives exactly one declaration:
+
+```text
+script_context : Data
+```
+
+The runner removes the checked compiler's generic `data_valid` declaration
+guard before invoking Z3. It does not construct a ScriptContext, declare a
+token name, or assert a Ledger/WSC shape in SMT. The single UPLC wrapper does
+all three relevant jobs:
+
+1. validate the WSC-relevant Plutus V3 ScriptContext structure;
+2. search for a programmable asset with `input + mint < output`; and
+3. run the pinned production `programmableLogicGlobal` validator.
+
+Thus the actual negative-space formula is:
+
+```text
+exists x : Data.
+  uplcContextValid(x)
+  and uplcProgrammableBalanceViolation(x)
+  and programmableLogicGlobal(protocolParamsCS, x) succeeds
+```
+
+The context predicate checks the exact `ScriptContext`, 16-field `TxInfo`,
+`TransferAct`, and rewarding-purpose shells. It recursively checks every
+input, reference input, output, withdrawal, signatory, and WSC proof; validates
+canonical CIP-153 Values (including nonnegative TxOut values); and restricts
+inline UTxO datums to WSC global parameters, WSC directory nodes, or the
+unrelated datum `I 42`. Governance fields unused by this validator retain only
+their outer Ledger container tag. That is a deliberate over-approximation:
+all real contexts in the targeted transfer domain remain included, while a
+`sat` result still requires replay/validation of the unused fields.
+
+No external token-name symbol is needed. UPLC walks every `TransferAct`
+directory proof, extracts the authenticated directory node's currency symbol,
+then walks every positive output token entry under that policy. For each token
+name it recursively totals all input, mint, and output quantities. Scanning
+output candidates is complete for the requested violation because a canonical
+TxOut value contains only positive nonzero quantities; `output > input + mint`
+therefore implies that the token name occurs in an output.
+
+Run the primary monolithic query with:
+
+```sh
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-uplc-property.ss 250 300 monolithic
+```
+
+The first argument is CEK compiler fuel and the second is Z3's timeout in
+seconds. `split` is retained as a diagnostic third argument; it compiles the
+same three UPLC observations independently in one SMT query, but duplicates
+substantial outcome syntax.
+
+## Whole-program closure backend
+
+The checked compiler now tries a whole-program backend before its established
+syntactic-recursion/bounded fallback. It assigns stable code IDs to normalized
+UPLC lambdas and delays, closure-converts free variables into explicit `Val`
+arguments, and represents runtime closures with compiler-private negative
+constructor tags. A conservative fixed-point analysis follows functions through
+applications, builtin control flow, lists, pairs, arrays, and UPLC constructors.
+Each distinct finite target set shares one apply/force dispatcher.
+
+Every code body is emitted once. The compiler builds the generated call graph,
+partitions it into strongly connected components, and emits dependency-ordered
+components: acyclic singleton components use `define-fun`, while cyclic
+components use `define-funs-rec`. The existing conservative pfix detector is
+retained as an optimization: the 17 proven `pfix`, `pfixInline`, or
+`pfixHoisted` instances in this query become direct curried recursive closure
+states. Unrecognized higher-order recursion remains valid input to the general
+closure dispatcher, so syntactic pfix recognition is not required for
+correctness.
+
+Measured primary run at fuel 250 with the exact single-symbol formula above:
+
+```text
+ground positive-mint fixture: context valid, property holds, WSC succeeds
+ground output=3 mutation: property violation detected
+recognized recursion points: context 6, property 6, validator 5 (17 total)
+closure-converted source: 351 lambdas, 206 delays, 29 builtins
+shared finite dispatchers: 321
+native SMT functions / definition groups: 924 / 400
+acyclic functions / cyclic SCC functions: 381 / 543 (19 SCCs)
+compile time: 3.957 s
+SMT-LIB: 2,235,128 bytes
+Z3: timeout after 30 s (no sat/unsat result)
+Z3 peak RSS: 755,796 KiB
+```
+
+The previous syntactic-recursion backend produced 67,475,934 bytes in 49.009
+seconds for the same fuel-250 query. Closure conversion therefore confirms the
+formula-size and compilation-speed part of the hypothesis: output is about
+30.2 times smaller and compilation about 12.4 times faster. It does **not**
+confirm that SMT-LIB recursive definitions alone make Z3 prove this property.
+Z3's recursive-function support unfolds equations; it does not synthesize the
+induction invariant needed for this arbitrary recursive `Data` search.
+
+Two context-insensitive higher-order SCCs still dominate the output: 307
+functions / 1,014,495 bytes and 192 functions / 735,764 bytes. A bounded
+call-site-cloning experiment was rejected because its overflow context joined
+those cycles into one 713-function SCC and increased output to 3,295,832 bytes.
+Breaking these SCCs safely requires selective polyvariant specialization or a
+Horn-clause/inductive backend, not more textual common-subexpression removal.
+
+### Pure existential validator acceptance
+
+The `validator` layout isolates the requested satisfiable benchmark:
+
+```text
+exists context : Data.
+  programmableLogicGlobal(protocolParamsCS, context) succeeds
+```
+
+It declares only `context`, removes the generic `data_valid` assertion, adds no
+fixture or ScriptContext/WSC shape condition, executes one plain `check-sat`,
+and requests that same `Data` value in the same Z3 process. At compiler fuel
+250 it compiled in 1.70 seconds to 1,128,928 bytes and 538 generated functions,
+but both the default solver and a success-biased phase-selection run timed out
+after 300 seconds. A four-worker run also timed out after 180 seconds.
+
+This is a model-discovery failure, not evidence that the query is unsatisfiable
+or that fuel excludes every success. Compiling the known passing positive-mint
+context through the same backend is `sat` at fuel 150 and `unsat` at fuel 149;
+the unconstrained one-symbol query nevertheless timed out after 300 seconds at
+fuel 150. No symbolic ScriptContext witness was generated.
+
+This implementation therefore demonstrates the requested one-symbol UPLC
+integration but does **not** prove the WSC property: the run still did not
+return `unsat`. Fuel 250 also retains the coverage limitation documented in
+`FUEL-AND-COVERAGE.md`; even a future `unsat` property result needs a matching
+timeout-reachability result before it is a complete theorem.
+
 The satisfiability query is the negation of the requested relation:
 
 ```text
@@ -330,12 +466,12 @@ scans inside an outer fixed point. The property adds its own recursive
 input/output quantity scans, all discovered automatically. It emits no
 input/output/reference-input length scans in the Ledger-shaped mode.
 
-Native lowering emits each selected recursive body once with
-`define-funs-rec`. It still preserves Plutuss's public finite CEK-fuel contract:
-generic functions receive decreasing integer fuel and structural list
-functions receive `NativeFuel`. This is native SMT recursion for sharing and
-solver-controlled unfolding, not an unbounded least-fixpoint or induction
-proof.
+Native lowering emits each selected body once, using `define-fun` for acyclic
+components and `define-funs-rec` for actual call-graph cycles. It still
+preserves Plutuss's public finite CEK-fuel contract: generic functions receive
+decreasing integer fuel and structural list functions receive `NativeFuel`.
+This is native SMT recursion for sharing and solver-controlled unfolding, not
+an unbounded least-fixpoint or induction proof.
 
 Z3 unfolds recursive definitions incrementally using iterative deepening and
 does not infer induction. Native lowering should therefore reduce compiler

@@ -15,7 +15,8 @@
    sym-constant-pair-data sym-constant-array
    sym-constant-g1 sym-constant-g2 sym-constant-ml
    sym-constant-tag
-   sym-value-constant sym-value-dynamic sym-value-pair sym-value-constructor
+   sym-value-constant sym-value-dynamic sym-value-runtime
+   sym-value-pair sym-value-constructor
    sym-value-lambda sym-value-delay sym-value-builtin
    sym-value-recursive sym-value-fix-seed sym-value-tag
    ;; outcomes
@@ -135,6 +136,10 @@
 
   (define (sym-value-constant constant) (immutable-vector 'constant constant))
   (define (sym-value-dynamic expression) (immutable-vector 'dynamic expression))
+  ;; A compiler-produced runtime Val may be either first-order or a private
+  ;; closure encoding.  Unlike `dynamic`, it carries no ambient `val_valid`
+  ;; assumption; public first-order observations must check that predicate.
+  (define (sym-value-runtime expression) (immutable-vector 'runtime expression))
   (define (sym-value-pair first second) (immutable-vector 'pair first second))
   (define (sym-value-constructor tag fields) (immutable-vector 'constructor tag fields))
   (define (sym-value-lambda body environment) (immutable-vector 'lambda body environment))
@@ -393,7 +398,7 @@
   (define (encode-symbolic-value value)
     (case (sym-value-tag value)
       ((constant) (encode-symbolic-constant (vector-ref value 1)))
-      ((dynamic) (vector-ref value 1))
+      ((dynamic runtime) (vector-ref value 1))
       ((pair)
        (let ((first (encode-symbolic-value (vector-ref value 1)))
              (second (encode-symbolic-value (vector-ref value 2))))
@@ -504,7 +509,7 @@
                 (projection-value third))))
 
   (define (value-projection constructor selector dummy value)
-    (if (eq? (sym-value-tag value) 'dynamic)
+    (if (memq (sym-value-tag value) '(dynamic runtime))
         (let ((expression (vector-ref value 1)))
           (projection (smt-is-ctor constructor expression)
                       (smt-app selector (list expression))))
@@ -538,7 +543,7 @@
      ((and (eq? (sym-value-tag value) 'constant)
            (eq? (sym-constant-tag (vector-ref value 1)) 'value))
       (projection-pure (vector-ref (vector-ref value 1) 1)))
-     ((eq? (sym-value-tag value) 'dynamic)
+     ((memq (sym-value-tag value) '(dynamic runtime))
       (let* ((expression (vector-ref value 1))
              (fields (smt-app "vConstrFields" (list expression)))
              (head (smt-app "vhead" (list fields))))
@@ -588,7 +593,7 @@
       (projection-pure
        (cons (vector-ref (vector-ref value 1) 1)
              (vector-ref (vector-ref value 1) 2))))
-     ((eq? (sym-value-tag value) 'dynamic)
+     ((memq (sym-value-tag value) '(dynamic runtime))
       (let ((expression (vector-ref value 1)))
         (projection
          (smt-is-ctor "VPairData" expression)
@@ -603,7 +608,7 @@
     (cond
      ((eq? (sym-value-tag value) 'pair)
       (projection-pure (cons (vector-ref value 1) (vector-ref value 2))))
-     ((eq? (sym-value-tag value) 'dynamic)
+     ((memq (sym-value-tag value) '(dynamic runtime))
       (let ((expression (vector-ref value 1)))
         (projection
          (smt-is-ctor "VPair" expression)
@@ -620,7 +625,7 @@
        (let ((encoded (encode-symbolic-value value)))
          (if encoded (projection-pure encoded)
              (projection-fail (smt-app "VUnit" '())))))
-      ((dynamic)
+      ((dynamic runtime)
        (let ((expression (vector-ref value 1)))
          (projection (smt-app "const_val_valid" (list expression)) expression)))
       ((pair)
@@ -636,7 +641,7 @@
     (cond
      ((and (eq? (sym-value-tag value) 'constant)
            (eq? (sym-constant-tag (vector-ref value 1)) 'unit)) smt-true)
-     ((eq? (sym-value-tag value) 'dynamic)
+     ((memq (sym-value-tag value) '(dynamic runtime))
       (smt-is-ctor "VUnit" (vector-ref value 1)))
      (else smt-false)))
 

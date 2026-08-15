@@ -136,7 +136,7 @@
 
 ;;; Pointer-sharing renderer equivalence and generated-name collision.
 (define collision-shared
-  (smt-add (smt-sym "moist.dag.0") (smt-sym "|moist.dag.1|")))
+  (smt-add (smt-sym "$0") (smt-sym "$1")))
 (define collision-expression
   (smt-eq collision-shared collision-shared))
 (define shared-integer
@@ -168,8 +168,8 @@
 (define dag-cases
   (list
    (list "collision"
-         (list (smt-declare-const "moist.dag.0" 'int)
-               (smt-declare-const "|moist.dag.1|" 'int))
+         (list (smt-declare-const "$0" 'int)
+               (smt-declare-const "$1" 'int))
          collision-expression)
    (list "integer" '() shared-integer)
    (list "bytes" '() shared-bytes)
@@ -180,7 +180,7 @@
 (check-equal 'collision-binding-count
              (smt-dag-render-bindings collision-rendered) 1)
 (check-true 'collision-fresh-name
-            (string-prefix? "(let ((|moist.dag.2|"
+            (string-prefix? "(let (($2"
                             (smt-dag-render-text collision-rendered)))
 
 (define (dag-equivalence-script declarations expression)

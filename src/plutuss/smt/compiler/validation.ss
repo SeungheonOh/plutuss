@@ -846,7 +846,7 @@
     (case (sym-value-tag value)
       ((constant)
        (sym-constant-sort-safe-core? declarations (vector-ref value 1)))
-      ((dynamic)
+      ((dynamic runtime)
        (expression-has-sort? declarations (vector-ref value 1) 'val))
       ((pair)
        (and (symbolic-value-sort-safe-core? declarations (vector-ref value 1))
@@ -1220,7 +1220,8 @@
     (case (sym-value-tag value)
       ((constant)
        (sym-constant-renderer-safe-core? (vector-ref value 1)))
-      ((dynamic) (expression-renderer-safe? (vector-ref value 1)))
+      ((dynamic runtime)
+       (expression-renderer-safe? (vector-ref value 1)))
       ((pair)
        (and (symbolic-value-renderer-safe-core? (vector-ref value 1))
             (symbolic-value-renderer-safe-core? (vector-ref value 2))))
@@ -1261,7 +1262,7 @@
 
   (define (symbolic-value-no-opaque-core? value)
     (case (sym-value-tag value)
-      ((constant dynamic) #t)
+      ((constant dynamic runtime) #t)
       ((pair)
        (and (symbolic-value-no-opaque-core? (vector-ref value 1))
             (symbolic-value-no-opaque-core? (vector-ref value 2))))
@@ -1370,7 +1371,7 @@
                                      (string-length name))))
                      (and (member projection
                                   '("run" "vlist" "dlist" "dplist"
-                                    "dispatch"))
+                                    "dispatch" "scc"))
                           (list (substring name first-start first-end)
                                 (substring name second-start second-end)
                                 projection)))))))))
@@ -1422,6 +1423,20 @@
           (for-all (lambda (argument) (eq? (cdr argument) 'val))
                    (all-but-last value-arguments))
           (eq? (cdr (car (reverse value-arguments))) 'data-pair-list)))
+        ((string=? variant "scc")
+         (and
+          (pair? value-arguments)
+          (eq? (cdar value-arguments) 'int)
+          (let ((payload (cdr value-arguments)))
+            (or
+             (for-all
+              (lambda (argument) (eq? (cdr argument) 'val)) payload)
+             (and
+              (pair? payload)
+              (for-all
+               (lambda (argument) (eq? (cdr argument) 'val))
+               (all-but-last payload))
+              (eq? (cdr (car (reverse payload))) 'val-list))))))
         ;; Generic run functions and list dispatchers encode captures and
         ;; ordinary arguments as Val.
         (else
@@ -1438,11 +1453,21 @@
        (and
         parts
         (let* ((variant (caddr parts))
-               (fuel-sort
-                (if (string=? variant "run") 'int 'native-fuel))
                (arguments
-                (smt-recursive-declaration-arguments declaration)))
+                (smt-recursive-declaration-arguments declaration))
+               ;; Syntactic-recursion list dispatchers use NativeFuel.  The
+               ;; whole-program closure backend's finite call-target
+               ;; dispatchers use the same integer CEK fuel as their lambda
+               ;; bodies.  Both remain structurally checked below.
+               (fuel-sort
+                (cond
+                 ((member variant '("run" "scc")) 'int)
+                 ((member variant '("dispatch" "vlist"))
+                  (and (pair? arguments) (cdar arguments)))
+                 (else 'native-fuel))))
           (and
+           (or (not (member variant '("dispatch" "vlist")))
+               (memq fuel-sort '(int native-fuel)))
            (native-recursive-arguments-safe?
             arguments fuel-sort variant)))))
      (eq? (smt-recursive-declaration-sort declaration) 'native-result)))
@@ -1464,13 +1489,29 @@
             (= (length declarations) (length bodies))
             (expressions-renderer-safe? bodies)))))
 
+  (define (define-function-declaration command)
+    (and
+     (vector? command) (= (vector-length command) 5)
+     (eq? (smt-command-tag command) 'define-fun)
+     (smt-recursive-declaration
+      (vector-ref command 1)
+      (vector-ref command 2)
+      (vector-ref command 3))))
+
+  (define (generated-define-function-shape-safe? command)
+    (let ((declaration (define-function-declaration command)))
+      (and declaration
+           (native-recursive-declaration-safe? declaration)
+           (expression-renderer-safe? (vector-ref command 4)))))
+
   (define (generated-command-safe? declarations command)
     (and (vector? command) (> (vector-length command) 0)
          (case (smt-command-tag command)
            ((form) (fixed-prelude-command? command))
            ;; Raw text is never admitted at the production boundary.
-           ((raw comment set-logic declare-fun define-fun check-sat get-value)
+           ((raw comment set-logic declare-fun check-sat get-value)
             #f)
+           ((define-fun) (generated-define-function-shape-safe? command))
            ((define-funs-rec) (recursive-command-shape-safe? command))
            ((declare-const)
             (and (= (vector-length command) 3)
@@ -1490,12 +1531,20 @@
                     (generated-command-safe? declarations command))
                   (smt-script-commands script))))
 
-  (define (script-recursive-commands script)
+  (define (script-generated-function-commands script)
     (filter
      (lambda (command)
        (and (vector? command) (> (vector-length command) 0)
-            (eq? (smt-command-tag command) 'define-funs-rec)))
+            (memq (smt-command-tag command)
+                  '(define-fun define-funs-rec))))
      (smt-script-commands script)))
+
+  (define (generated-function-command-declarations command)
+    (case (smt-command-tag command)
+      ((define-fun) (list (define-function-declaration command)))
+      ((define-funs-rec)
+       (smt-command-recursive-declarations command))
+      (else '())))
 
   (define (recursive-signature declaration)
     (list
@@ -1524,26 +1573,40 @@
   (define (generated-recursive-definitions-safe? declarations script)
     (and
      (smt-command-script? script)
-     (let* ((commands (script-recursive-commands script))
+     (let* ((commands (script-generated-function-commands script))
             (recursive-declarations
              (apply append
-                    (map smt-command-recursive-declarations commands)))
+                    (map generated-function-command-declarations commands)))
             (signatures (map recursive-signature recursive-declarations))
             (names (map car signatures)))
        (and
         (distinct-strings? names)
-        (for-all
-         (lambda (command)
-           (let ((command-declarations
-                  (smt-command-recursive-declarations command)))
-             ;; SMT-LIB recursive visibility is local to one
-             ;; `define-funs-rec` group; a later group is not in scope here.
-             (parallel-recursive-bodies-safe?
-              declarations
-              (map recursive-signature command-declarations)
-              command-declarations
-              (smt-command-recursive-bodies command))))
-         commands)))))
+        (let loop ((remaining commands) (earlier-signatures '()))
+          (if (null? remaining)
+              #t
+              (let* ((command (car remaining))
+                     (command-declarations
+                      (generated-function-command-declarations command))
+                     (local-signatures
+                      (map recursive-signature command-declarations)))
+                ;; Definitions in this group are mutually visible.  SMT-LIB
+                ;; also permits calls to earlier groups, while later SCCs are
+                ;; deliberately not in scope yet.
+                (and
+                 (parallel-recursive-bodies-safe?
+                  declarations
+                  (append
+                   (if (eq? (smt-command-tag command) 'define-funs-rec)
+                       local-signatures
+                       '())
+                   earlier-signatures)
+                  command-declarations
+                  (if (eq? (smt-command-tag command) 'define-fun)
+                      (list (vector-ref command 4))
+                      (smt-command-recursive-bodies command)))
+                 (loop
+                  (cdr remaining)
+                  (append earlier-signatures local-signatures))))))))))
   (define (solver-control-command? command)
     (and (vector? command) (> (vector-length command) 0)
          (memq (smt-command-tag command)
@@ -1569,8 +1632,8 @@
      (smt-command-script? script)
      (let* ((recursive-declarations
              (apply append
-                    (map smt-command-recursive-declarations
-                         (script-recursive-commands script))))
+                    (map generated-function-command-declarations
+                         (script-generated-function-commands script))))
             (signatures (map recursive-signature recursive-declarations)))
        (for-all
         (lambda (expression)
