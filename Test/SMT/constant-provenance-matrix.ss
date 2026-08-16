@@ -28,9 +28,9 @@
    (list 'integer (cons 'integer 3)
          (exact-const-integer 3) (exact-const-integer 3) #t)
    (list 'list-integer (cons '(list integer) '(1 2))
-         (exact-const-list
+         (exact-const-list 'integer
           (list (exact-const-integer 1) (exact-const-integer 2)))
-         (exact-const-list
+         (exact-const-list 'integer
           (list (exact-const-integer 1) (exact-const-integer 2))) #t)
    (list 'list-data (cons '(list data) (list i1))
          (exact-const-data-list (list i1))
@@ -42,17 +42,20 @@
          (exact-const-pair-data i1 i2) #t)
    (list 'nested-list-data
          (cons '(list (list data)) (list (list i1)))
-         (exact-const-list (list (exact-const-data-list (list i1))))
-         (exact-const-list
+         (exact-const-list '(list data)
+          (list (exact-const-data-list (list i1))))
+         (exact-const-list '(list data)
           (list (exact-const-data-list (list i1)))) #t)
    (list 'nested-list-pair-data
          (cons '(list (pair data data)) (list (cons i1 i2)))
-         (exact-const-list (list (exact-const-pair-data i1 i2)))
-         (exact-const-list
+         (exact-const-list '(pair data data)
+          (list (exact-const-pair-data i1 i2)))
+         (exact-const-list '(pair data data)
           (list (exact-const-pair-data i1 i2))) #t)
    (list 'empty-nested-list-pair-data
          (cons '(list (pair data data)) '())
-         (exact-const-list '()) (exact-const-list '()) #t)
+         (exact-const-list '(pair data data) '())
+         (exact-const-list '(pair data data) '()) #t)
    (list 'pair-containing-list-data
          (cons '(pair (list data) integer) (cons (list i1) 7))
          (exact-const-pair
@@ -62,22 +65,24 @@
           (exact-const-integer 7)) #t)
    (list 'array-containing-list-data
          (cons '(array (list data)) (list (list i1)))
-         (exact-const-array (list (exact-const-data-list (list i1))))
-         (exact-const-array
+         (exact-const-array '(list data)
+          (list (exact-const-data-list (list i1))))
+         (exact-const-array '(list data)
           (list (exact-const-data-list (list i1)))) #t)
    (list 'array-containing-pair-data
          (cons '(array (pair data data)) (list (cons i1 i2)))
-         (exact-const-array (list (exact-const-pair-data i1 i2)))
-         (exact-const-array
+         (exact-const-array '(pair data data)
+          (list (exact-const-pair-data i1 i2)))
+         (exact-const-array '(pair data data)
           (list (exact-const-pair-data i1 i2))) #t)
    (list 'deep-array-list-pair-data
          (cons '(array (list (pair data data)))
                (list (list (cons i1 i2))))
-         (exact-const-array
-          (list (exact-const-list
+         (exact-const-array '(list (pair data data))
+          (list (exact-const-list '(pair data data)
                  (list (exact-const-pair-data i1 i2)))))
-         (exact-const-array
-          (list (exact-const-list
+         (exact-const-array '(list (pair data data))
+          (list (exact-const-list '(pair data data)
                  (list (exact-const-pair-data i1 i2))))) #t)))
 
 (for-each

@@ -17,7 +17,7 @@
    exact-const-data-list exact-const-pair-data-list exact-const-pair
    exact-const-pair-data exact-const-data exact-const-array
    exact-const-g1 exact-const-g2 exact-const-ml
-   exact-const? exact-const-tag
+   exact-const? exact-const-tag exact-const-type
    smt-true smt-false smt-true? smt-false?
    smt-not smt-and smt-or smt-eq smt-ne
    smt-add smt-sub smt-mul smt-lt smt-le smt-gt smt-ge
@@ -428,24 +428,26 @@
              (lambda () (immutable-vector 'let name value body))))
           (immutable-vector 'let name value body))))
 
-  ;; A ValList contains complete CEK Const values, not values interpreted
-  ;; through a homogeneous source annotation.  Keeping the constructor tag at
-  ;; every recursive node is essential: ConstList, ConstDataList, and
-  ;; ConstPairDataList are observably different to the CEK machine, as are
-  ;; Pair and PairData.  This IR mirrors Moist.Plutus.Const exactly.
+  ;; A ValList contains complete CEK Const values.  Generic lists and arrays
+  ;; retain their recursive BuiltinType even when empty; otherwise mkCons,
+  ;; writeBits, array indexing, and nested containers cannot reproduce CEK
+  ;; type checks.  Data-specialized constructors remain compact internal
+  ;; representations of the corresponding canonical BuiltinTypes.
   (define (exact-const-integer value)       (immutable-vector 'integer value))
   (define (exact-const-bytes value)         (immutable-vector 'bytestring value))
   (define (exact-const-string value)        (immutable-vector 'string value))
   (define exact-const-unit                  (immutable-vector 'unit))
   (define (exact-const-bool value)          (immutable-vector 'bool value))
-  (define (exact-const-list values)         (immutable-vector 'const-list values))
+  (define (exact-const-list element-type values)
+    (immutable-vector 'const-list values element-type))
   (define (exact-const-data-list values)    (immutable-vector 'data-list values))
   (define (exact-const-pair-data-list vals) (immutable-vector 'pair-data-list vals))
   (define (exact-const-pair first second)   (immutable-vector 'pair first second))
   (define (exact-const-pair-data first second)
     (immutable-vector 'pair-data first second))
   (define (exact-const-data value)          (immutable-vector 'data value))
-  (define (exact-const-array values)        (immutable-vector 'array values))
+  (define (exact-const-array element-type values)
+    (immutable-vector 'array values element-type))
   (define exact-const-g1                    (immutable-vector 'g1))
   (define exact-const-g2                    (immutable-vector 'g2))
   (define exact-const-ml                    (immutable-vector 'ml))
@@ -465,6 +467,30 @@
       (assertion-violation 'exact-const-tag
                            "expected an exact CEK constant" value))
     (vector-ref value 0))
+
+  (define (exact-const-type value)
+    (case (exact-const-tag value)
+      ((integer) 'integer)
+      ((bytestring) 'bytestring)
+      ((string) 'string)
+      ((unit) 'unit)
+      ((bool) 'bool)
+      ((const-list) (list 'list (vector-ref value 2)))
+      ((data-list) '(list data))
+      ((pair-data-list) '(list (pair data data)))
+      ((pair)
+       (list 'pair
+             (exact-const-type (vector-ref value 1))
+             (exact-const-type (vector-ref value 2))))
+      ((pair-data) '(pair data data))
+      ((data) 'data)
+      ((array) (list 'array (vector-ref value 2)))
+      ((g1) 'g1)
+      ((g2) 'g2)
+      ((ml) 'ml)
+      (else
+       (assertion-violation 'exact-const-type
+                            "constant has no UPLC BuiltinType" value))))
 
   (define smt-true (smt-bool #t))
   (define smt-false (smt-bool #f))

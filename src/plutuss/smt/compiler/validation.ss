@@ -211,8 +211,9 @@
           (- fuel 1) (car constant))))
 
   ;; Exact constants are compiler IR used inside ValList literals.  Validate
-  ;; the constructor recursively instead of reinterpreting it through a UPLC
-  ;; source type; doing the latter would collapse observable CEK constructors.
+  ;; both their recursive representation and retained BuiltinType.  The
+  ;; specialized Data containers are canonical encodings of their generic
+  ;; UPLC types, while generic lists and arrays still need explicit metadata.
   (define (exact-constant-valid-core? fuel constant)
     (and (> fuel 0) (exact-const? constant)
          (case (exact-const-tag constant)
@@ -230,10 +231,15 @@
             (and (= (vector-length constant) 2)
                  (boolean? (vector-ref constant 1))))
            ((const-list array)
-            (and (= (vector-length constant) 2)
+            (and (= (vector-length constant) 3)
+                 (source-type-origin-unambiguous-core?
+                  (- fuel 1) (vector-ref constant 2))
                  (every?
                   (lambda (item)
-                    (exact-constant-valid-core? (- fuel 1) item))
+                    (and
+                     (exact-constant-valid-core? (- fuel 1) item)
+                     (equal? (exact-const-type item)
+                             (vector-ref constant 2))))
                   (vector-ref constant 1))))
            ((data-list)
             (and (= (vector-length constant) 2)
@@ -961,7 +967,22 @@
        (expression-totality-safe? (vector-ref constant 1)))
       ((unit) #t)
       ((constant-list array)
-       (eq? (smt-expr-tag (vector-ref constant 1)) 'const-list-lit))
+       (let* ((expression (vector-ref constant 1))
+              (element-type
+               (vector-ref constant
+                           (if (eq? (sym-constant-tag constant)
+                                    'constant-list)
+                               3 2))))
+         (and
+          (eq? (smt-expr-tag expression) 'const-list-lit)
+          (source-type-origin-unambiguous-core?
+           validation-fuel element-type)
+          (every?
+           (lambda (item)
+             (and
+              (exact-constant-valid-core? validation-fuel item)
+              (equal? (exact-const-type item) element-type)))
+           (vector-ref expression 1)))))
       ((pair-data)
        (and (expression-totality-safe? (vector-ref constant 1))
             (expression-totality-safe? (vector-ref constant 2))))
@@ -984,7 +1005,14 @@
     (case (sym-value-tag value)
       ((constant)
        (input-sym-constant-safe-core? declarations (vector-ref value 1)))
-      ((dynamic) (direct-val-symbol? declarations (vector-ref value 1)))
+      ;; Dynamic type metadata is compiler-derived evidence, not a public
+      ;; assertion channel.  A caller-provided Val must enter untyped and any
+      ;; type-sensitive consumer will either derive its type internally or
+      ;; produce a conservative timeout.
+      ((dynamic)
+       (and (= (vector-length value) 3)
+            (not (vector-ref value 2))
+            (direct-val-symbol? declarations (vector-ref value 1))))
       ((pair)
        (and (input-constant-value-safe-core? declarations (vector-ref value 1))
             (input-constant-value-safe-core? declarations (vector-ref value 2))))
@@ -1195,6 +1223,8 @@
                (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
          ((val)
           (and (eq? (sym-value-tag value) 'dynamic)
+               (= (vector-length value) 3)
+               (not (vector-ref value 2))
                (equal? (vector-ref value 1) (smt-sym name))))
           (else #f))))
        (required-assumptions-present? declaration)

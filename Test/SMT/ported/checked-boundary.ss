@@ -171,6 +171,11 @@
 (define missing-val-guard
   (make-symbolic-declaration
    guard-name 'val (sym-value-dynamic (smt-sym guard-name)) '()))
+(define forged-typed-val
+  (make-symbolic-declaration
+   guard-name 'val
+   (sym-value-dynamic (smt-sym guard-name) '(list integer))
+   (list (smt-app "val_valid" (list (smt-sym guard-name))))))
 (define missing-constructor-guard
   (make-symbolic-declaration
    guard-name 'int (sym-value-constructor (smt-sym guard-name) '()) '()))
@@ -186,6 +191,15 @@
                                    (uplc-bool #t))))
  (list missing-byte-guard missing-string-guard missing-data-guard
        missing-val-guard missing-constructor-guard))
+
+;;; BuiltinType metadata is trusted only when the compiler derives it.  An
+;;; arbitrary Val declaration cannot claim a type that its SMT value does not
+;;; encode or prove.
+(check-false 'caller-cannot-assert-dynamic-builtin-type
+             (declarations-input-safe? (list forged-typed-val)))
+(check-false 'forged-dynamic-builtin-type-does-not-compile
+             (compile-bool-true 20 (list forged-typed-val)
+                                (uplc-bool #t)))
 
 (define guarded-declarations
   (list (symbolic-bytes "bytes") (symbolic-string "string")

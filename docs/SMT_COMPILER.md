@@ -161,42 +161,35 @@ needs the `force` nodes required by UPLC. Partial builtin applications, delays,
 closures, applications, `constr`, and `case` are evaluated according to their
 UPLC structure.
 
-### Text/DSL versus Flat constant provenance
+### Typed constant normalization
 
-Choose the normalization entry point that matches the term's origin. The
-repository's conventional constant representation stores only
-`(BuiltinType . value)`, but text UPLC and Flat decoding do not always choose
-the same runtime constant constructor for that type and value:
+The repository's conventional constant representation stores
+`(BuiltinType . value)`. That recursive BuiltinType is authoritative: text/DSL
+terms and Flat-decoded terms normalize to the same exact compiler constant.
+Internal Data-list and pair-Data constructors are canonical compact encodings
+of `(list data)` and `(pair data data)`; they do not change which well-typed
+polymorphic or Data builtin may consume the value.
 
-- Text parsing and `(plutuss dsl)` specialize `(list data)` as a Data-list
-  constant and `(pair data data)` as a pair-Data constant.
-- Flat decoding represents every list as a generic constant list and every
-  pair as a generic pair, recursively, including those Data-typed cases.
-
-That distinction is observable to list, pair, and Data builtins. Therefore,
-use `smt-normalize-term`/`smt-normalize-text-term` and `smt-compile-*` only for
-text or DSL terms. Use `smt-normalize-flat-term` or `smt-compile-flat-*` for the
-term returned as the second value by `flat-decode-program`, or for a term from
-another Flat decoder. Do not pass a Flat-decoded term through the default text
-API.
-
-Normalization converts every conventional source constant to the compiler's
-exact recursive constant IR before checked evaluation. A direct checked call
-accepts exact constants and raw constants whose origin is recursively
-unambiguous. It rejects an ambiguous raw list/pair rather than guessing whether
-it came from text or Flat.
+Normalization converts every conventional source constant to exact recursive
+constant IR before checked evaluation. Generic lists and arrays retain their
+element type explicitly, including when empty, and generic pairs retain the
+types of both components recursively. Malformed or heterogeneous constants are
+rejected at the checked boundary instead of having a type inferred from their
+contents. If a genuinely arbitrary symbolic `Val` reaches a type-sensitive
+builtin without compiler-derived type evidence, that path is reported as
+unresolved rather than guessed to succeed or fail.
 
 `smt-normalize-assertion`, `smt-normalize-query`, `smt-compile-query`, and the
 facade's `solve-uplc-query` use text/DSL semantics. Their Flat counterparts are
 `smt-normalize-flat-assertion`, `smt-normalize-flat-query`,
 `smt-compile-flat-query`, and `solve-flat-uplc-query`. A whole-query Flat
-normalizer applies Flat semantics to its source, assertions, target arguments,
-and result consumers. For a query that deliberately mixes origins, normalize
-each term with its matching term-level adapter before assembling the query;
-already-exact constants are preserved by later normalization.
+normalizer covers its source, assertions, target arguments, and result
+consumers. The text and Flat entry points are retained as explicit provenance
+boundaries, but agree on every valid typed constant; already-exact constants
+are preserved by later normalization.
 
-An adapter that already knows the runtime constructor can bypass the lossy
-typed payload. Import `(plutuss smt syntax)`, build a recursive value with
+Code that already has normalized compiler IR can import `(plutuss smt syntax)`
+and build a recursive value with
 `exact-const-integer`, `exact-const-bytes`, `exact-const-string`,
 `exact-const-unit`, `exact-const-bool`, `exact-const-list`,
 `exact-const-data-list`, `exact-const-pair-data-list`, `exact-const-pair`,
@@ -205,6 +198,10 @@ it in the ordinary term node `(vector 'con exact-constant)`. The checked
 compiler validates that recursive IR directly. The G1/G2/ml exact constructors
 exist for representation completeness, but their operations remain outside
 the supported builtin policy.
+
+`exact-const-list` and `exact-const-array` take `(element-type values)`. Their
+recursive BuiltinType is retained even for an empty container, so later
+polymorphic builtin checks cannot infer a false type from contents alone.
 
 ## Symbolic declarations
 

@@ -19,6 +19,7 @@
    sym-value-pair sym-value-constructor
    sym-value-lambda sym-value-delay sym-value-builtin
    sym-value-recursive sym-value-fix-seed sym-value-tag
+   symbolic-value-builtin-type
    ;; outcomes
    outcome-ok outcome-error outcome-timeout outcome-tag outcome-path
    outcome-value successful-outcomes error-outcomes timeout-outcomes
@@ -120,22 +121,26 @@
   ;; constructors require nonnegative tags, keeping Value distinct from Data
   ;; without changing the reviewed public datatype declaration.
   (define (sym-constant-value expression) (immutable-vector 'value expression))
-  (define (sym-constant-list expression hint)
-    (immutable-vector 'constant-list expression hint))
+  (define (sym-constant-list expression hint element-type)
+    (immutable-vector 'constant-list expression hint element-type))
   (define (sym-constant-data-list expression) (immutable-vector 'data-list expression))
   (define (sym-constant-pair-data-list expression)
     (immutable-vector 'pair-data-list expression))
   (define (sym-constant-pair-data first second)
     (immutable-vector 'pair-data first second))
-  (define (sym-constant-array expression)
-    (immutable-vector 'array expression))
+  (define (sym-constant-array expression element-type)
+    (immutable-vector 'array expression element-type))
   (define (sym-constant-g1 expression) (immutable-vector 'g1 expression))
   (define (sym-constant-g2 expression) (immutable-vector 'g2 expression))
   (define (sym-constant-ml expression) (immutable-vector 'ml expression))
   (define (sym-constant-tag constant) (vector-ref constant 0))
 
   (define (sym-value-constant constant) (immutable-vector 'constant constant))
-  (define (sym-value-dynamic expression) (immutable-vector 'dynamic expression))
+  (define sym-value-dynamic
+    (case-lambda
+      ((expression) (immutable-vector 'dynamic expression #f))
+      ((expression builtin-type)
+       (immutable-vector 'dynamic expression builtin-type))))
   ;; A compiler-produced runtime Val may be either first-order or a private
   ;; closure encoding.  Unlike `dynamic`, it carries no ambient `val_valid`
   ;; assumption; public first-order observations must check that predicate.
@@ -151,6 +156,38 @@
   (define (sym-value-fix-seed id arguments arity depth-cost)
     (immutable-vector 'fix-seed id arguments arity depth-cost))
   (define (sym-value-tag value) (vector-ref value 0))
+
+  ;; Return the concrete UPLC BuiltinType when it is preserved by the
+  ;; compiler IR.  #f means that the SMT Val came from an untyped dynamic
+  ;; boundary; type-sensitive consumers must keep that path unresolved.
+  (define (symbolic-value-builtin-type value)
+    (case (sym-value-tag value)
+      ((dynamic runtime)
+       (and (> (vector-length value) 2) (vector-ref value 2)))
+      ((pair)
+       (let ((first (symbolic-value-builtin-type (vector-ref value 1)))
+             (second (symbolic-value-builtin-type (vector-ref value 2))))
+         (and first second (list 'pair first second))))
+      ((constant)
+       (let ((constant (vector-ref value 1)))
+         (case (sym-constant-tag constant)
+           ((integer) 'integer)
+           ((bytes) 'bytestring)
+           ((string) 'string)
+           ((bool) 'bool)
+           ((unit) 'unit)
+           ((data) 'data)
+           ((value) 'value)
+           ((constant-list) (list 'list (vector-ref constant 3)))
+           ((data-list) '(list data))
+           ((pair-data-list) '(list (pair data data)))
+           ((pair-data) '(pair data data))
+           ((array) (list 'array (vector-ref constant 2)))
+           ((g1) 'g1)
+           ((g2) 'g2)
+           ((ml) 'ml)
+           (else #f))))
+      (else #f)))
 
   ;;; ---- Guarded outcomes -------------------------------------------------
 
@@ -265,12 +302,14 @@
        ((and (list? type) (= (length type) 2)
              (eq? (car type) 'list))
         (exact-const-list
+         (cadr type)
          (map (lambda (item)
                 (exact-constant-from-text-uplc (cons (cadr type) item)))
               value)))
        ((and (list? type) (= (length type) 2)
              (eq? (car type) 'array))
         (exact-const-array
+         (cadr type)
          (map (lambda (item)
                 (exact-constant-from-text-uplc (cons (cadr type) item)))
               value)))
@@ -321,7 +360,8 @@
        (let ((values (vector-ref constant 1)))
          (sym-value-constant
           (sym-constant-list (smt-const-list-lit values)
-                             (length-exact (length values))))))
+                             (length-exact (length values))
+                             (vector-ref constant 2)))))
       ((data-list)
        (sym-value-constant
         (sym-constant-data-list
@@ -345,7 +385,8 @@
       ((array)
        (sym-value-constant
         (sym-constant-array
-         (smt-const-list-lit (vector-ref constant 1)))))
+         (smt-const-list-lit (vector-ref constant 1))
+         (vector-ref constant 2))))
       ((g1)
        (sym-value-constant (sym-constant-g1 (smt-sym "g1_default"))))
       ((g2)
@@ -442,6 +483,7 @@
            ((constant-list)
             (and (eq? (smt-expr-tag (vector-ref constant 1)) 'const-list-lit)
                  (exact-const-list
+                  (vector-ref constant 3)
                   (vector-ref (vector-ref constant 1) 1))))
            ((data-list)
             (and (eq? (smt-expr-tag (vector-ref constant 1)) 'data-list-lit)
@@ -460,6 +502,7 @@
            ((array)
             (and (eq? (smt-expr-tag (vector-ref constant 1)) 'const-list-lit)
                  (exact-const-array
+                  (vector-ref constant 2)
                   (vector-ref (vector-ref constant 1) 1))))
            ;; Moist's symValLiteral? deliberately does not reify standalone
            ;; BLS constants.  They can still occur as recursively tagged
@@ -609,11 +652,19 @@
      ((eq? (sym-value-tag value) 'pair)
       (projection-pure (cons (vector-ref value 1) (vector-ref value 2))))
      ((memq (sym-value-tag value) '(dynamic runtime))
-      (let ((expression (vector-ref value 1)))
+      (let* ((expression (vector-ref value 1))
+             (type (symbolic-value-builtin-type value))
+             (first-type
+              (and (pair? type) (eq? (car type) 'pair) (cadr type)))
+             (second-type
+              (and (pair? type) (eq? (car type) 'pair) (caddr type))))
         (projection
          (smt-is-ctor "VPair" expression)
-         (cons (sym-value-dynamic (smt-app "vfst" (list expression)))
-               (sym-value-dynamic (smt-app "vsnd" (list expression)))))))
+         (cons
+          (sym-value-dynamic
+           (smt-app "vfst" (list expression)) first-type)
+          (sym-value-dynamic
+           (smt-app "vsnd" (list expression)) second-type)))))
      (else
       (projection-fail
        (cons (sym-value-dynamic (smt-app "VUnit" '()))
@@ -685,12 +736,15 @@
           (sym-value-constant
            (sym-constant-list
             (smt-app "VCons" (list head (vector-ref constant 1)))
-            (hint-cons (vector-ref constant 2)))))
+            (hint-cons (vector-ref constant 2))
+            (vector-ref constant 3))))
         (let ((tail (project-constant-list value)))
           (sym-value-constant
            (sym-constant-list
             (smt-app "VCons" (list head (projection-value tail)))
-            length-unknown)))))
+            length-unknown
+            (let ((type (symbolic-value-builtin-type value)))
+              (and (pair? type) (eq? (car type) 'list) (cadr type))))))))
 
   (define (constant-list-tail-value value)
     (if (and (eq? (sym-value-tag value) 'constant)
@@ -699,12 +753,15 @@
           (sym-value-constant
            (sym-constant-list
             (smt-app "vtail" (list (vector-ref constant 1)))
-            (hint-tail (vector-ref constant 2)))))
+            (hint-tail (vector-ref constant 2))
+            (vector-ref constant 3))))
         (let ((list-projection (project-constant-list value)))
           (sym-value-constant
            (sym-constant-list
             (smt-app "vtail" (list (projection-value list-projection)))
-            length-unknown)))))
+            length-unknown
+            (let ((type (symbolic-value-builtin-type value)))
+              (and (pair? type) (eq? (car type) 'list) (cadr type))))))))
 
   (define (constant-list-branches length-hint nil-outcome cons-outcome)
     (cond ((and length-hint (= length-hint 0)) (list nil-outcome))

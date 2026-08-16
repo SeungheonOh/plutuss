@@ -223,11 +223,11 @@
              (exact-tag? (car constants) 'bool)
              (exact-tag? (cadr constants) 'const-list)
              (exact-tag? (caddr constants) 'bytestring)
+             (eq? (vector-ref (cadr constants) 2) 'integer)
              (all-exact-integers? (vector-ref (cadr constants) 1)))
         ;; The old runtime representation is safe after deriving the one
-        ;; admissible element type from the exact contents.  In particular an
-        ;; empty ConstList succeeds independently of its source annotation,
-        ;; exactly like Moist.CEK.constListToInts [].
+        ;; admissible element type from the retained BuiltinType.  This check
+        ;; remains meaningful for an empty list, matching the production CEK.
         (let* ((indices (vector-ref (cadr constants) 1))
                (legacy
                 (list
@@ -296,9 +296,12 @@
             (let ((tail (car constants)) (head (cadr constants)))
               (case (exact-const-tag tail)
                 ((const-list)
-                 (exact-success
-                  (exact-const-list
-                   (cons head (vector-ref tail 1)))))
+                 (if (equal? (exact-const-type head) (vector-ref tail 2))
+                     (exact-success
+                      (exact-const-list
+                       (vector-ref tail 2)
+                       (cons head (vector-ref tail 1))))
+                     error-outcomes))
                 ((data-list)
                  (if (exact-tag? head 'data)
                      (exact-success
@@ -329,7 +332,9 @@
                     ((string=? name "headList")
                      (exact-success (car items)))
                     (else
-                     (exact-success (exact-const-list (cdr items)))))))
+                     (exact-success
+                      (exact-const-list
+                       (vector-ref values 2) (cdr items)))))))
                 ((data-list)
                  (let ((items (vector-ref values 1)))
                    (cond
@@ -387,10 +392,13 @@
                    (list 'Map (vector-ref entries 1)))))
                 ((const-list)
                  (let ((items (vector-ref entries 1)))
-                   (if (for-all
-                        (lambda (item)
-                          (exact-tag? item 'pair-data))
-                        items)
+                   (if (and
+                        (equal? (vector-ref entries 2)
+                                '(pair data data))
+                        (for-all
+                         (lambda (item)
+                           (exact-tag? item 'pair-data))
+                         items))
                        (exact-success
                         (exact-const-data
                          (list
@@ -465,6 +473,7 @@
                 ((const-list)
                  (exact-success
                   (exact-const-list
+                   (vector-ref values 2)
                    (drop-exact (vector-ref values 1) count))))
                 ((data-list)
                  (exact-success
@@ -496,7 +505,9 @@
         (if (and (= (length constants) 1)
                  (exact-tag? (car constants) 'const-list))
             (exact-success
-             (exact-const-array (vector-ref (car constants) 1)))
+             (exact-const-array
+              (vector-ref (car constants) 2)
+              (vector-ref (car constants) 1)))
             error-outcomes))
        (else #f))))
 
@@ -651,11 +662,12 @@
   (define (nonnegative-guard expression) (smt-ge expression (smt-int 0)))
   (define (division-guard expression) (smt-ne expression (smt-int 0)))
 
-  (define (field-from-value-list values)
-    (sym-value-dynamic (smt-app "vhead" (list values))))
-  (define (tail-from-value-list values)
+  (define (field-from-value-list values element-type)
+    (sym-value-dynamic (smt-app "vhead" (list values)) element-type))
+  (define (tail-from-value-list values element-type)
     (sym-value-constant
-     (sym-constant-list (smt-app "vtail" (list values)) length-unknown)))
+     (sym-constant-list
+      (smt-app "vtail" (list values)) length-unknown element-type)))
   (define (field-from-data-list values)
     (sym-value-constant
      (sym-constant-data (smt-app "dhead" (list values)))))
@@ -983,7 +995,8 @@
                (and (not (native-ground-invalid? expression))
                     (sym-value-constant
                      (sym-constant-list expression
-                                        (vector-ref constant 2))))))
+                                        (vector-ref constant 2)
+                                        (vector-ref constant 3))))))
             ((data-list)
              (wrap sym-constant-data-list
                    (native-reduce-ground-expression
@@ -1004,15 +1017,20 @@
                     (sym-value-constant
                      (sym-constant-pair-data first second)))))
             ((array)
-             (wrap sym-constant-array
-                   (native-reduce-ground-expression
-                    (vector-ref constant 1))))
+             (let ((expression
+                    (native-reduce-ground-expression
+                     (vector-ref constant 1))))
+               (and (not (native-ground-invalid? expression))
+                    (sym-value-constant
+                     (sym-constant-array
+                      expression (vector-ref constant 2))))))
             (else value))))
       ((dynamic)
        (let ((expression
               (native-reduce-ground-expression (vector-ref value 1))))
          (and (not (native-ground-invalid? expression))
-              (sym-value-dynamic expression))))
+              (sym-value-dynamic
+               expression (symbolic-value-builtin-type value)))))
       ((pair)
        (let ((first (native-normalize-call-value (vector-ref value 1)))
              (second (native-normalize-call-value (vector-ref value 2))))
@@ -1685,7 +1703,8 @@
                      (covered-tag-expression enumerated expression))))
           (branch-outcomes branches (list (smt-not covered))))))
 
-  (define (case-list fuel environment expression alternatives data?)
+  (define (case-list fuel environment expression alternatives data?
+                     element-type)
     (if (> (length alternatives) 2)
         error-outcomes
         (let* ((nil-name (if data? "DNil" "VNil"))
@@ -1701,8 +1720,8 @@
                 (if data?
                     (list (field-from-data-list expression)
                           (tail-from-data-list expression))
-                    (list (field-from-value-list expression)
-                          (tail-from-value-list expression)))))))
+                    (list (field-from-value-list expression element-type)
+                          (tail-from-value-list expression element-type)))))))
           (cond
            ((smt-true? nil-test)
             (if nil-alternative
@@ -1794,7 +1813,8 @@
   (define (possible-val-constructors value)
     (smt-known-val-constructors value))
 
-  (define (dynamic-case-branches fuel environment value alternatives)
+  (define (dynamic-case-branches fuel environment value alternatives
+                                 builtin-type)
     (let* ((possible-constructors (possible-val-constructors value))
            (possible?
             (lambda (constructor)
@@ -1864,16 +1884,20 @@
                   (smt-and (nonnegative-guard integer-value)
                            (tag-covered integer-value))))))
            (value-list (smt-app "unVList" (list value)))
+           (value-list-element-type
+            (and (pair? builtin-type) (eq? (car builtin-type) 'list)
+                 (cadr builtin-type)))
            (list-parts
             (if (possible? "VList")
                 (dynamic-list-case-parts
-                 fuel environment value value-list alternatives #f)
+                 fuel environment value value-list alternatives #f
+                 value-list-element-type)
                 (cons '() smt-false)))
            (data-list (smt-app "unVDataList" (list value)))
            (data-list-parts
             (if (possible? "VDataList")
                 (dynamic-list-case-parts
-                 fuel environment value data-list alternatives #t)
+                 fuel environment value data-list alternatives #t 'data)
                 (cons '() smt-false)))
            (pair-data-list
             (smt-app "unVPairDataList" (list value)))
@@ -1885,12 +1909,13 @@
            (pair-parts
             (if (possible? "VPair")
                 (dynamic-pair-case-parts
-                 fuel environment value alternatives #f)
+                 fuel environment value alternatives #f builtin-type)
                 (cons '() smt-false)))
            (pair-data-parts
             (if (possible? "VPairData")
                 (dynamic-pair-case-parts
-                 fuel environment value alternatives #t)
+                 fuel environment value alternatives #t
+                 '(pair data data))
                 (cons '() smt-false)))
            (constructor-tag (smt-app "vConstrTag" (list value)))
            (constructor-branches
@@ -1937,7 +1962,7 @@
 
   ;; Return (branches . error-expression).
   (define (dynamic-list-case-parts fuel environment wrapped list-value
-                                   alternatives data?)
+                                   alternatives data? element-type)
     (let ((wrapper-name (if data? "VDataList" "VList"))
           (nil-name (if data? "DNil" "VNil")))
       (if (> (length alternatives) 2)
@@ -1968,8 +1993,11 @@
                             (if data?
                                 (list (field-from-data-list list-value)
                                       (tail-from-data-list list-value))
-                                (list (field-from-value-list list-value)
-                                      (tail-from-value-list list-value))))))))
+                                (list
+                                 (field-from-value-list
+                                  list-value element-type)
+                                 (tail-from-value-list
+                                  list-value element-type))))))))
                       '()))
                  (branches (append cons-branch nil-branch)))
             (cons branches
@@ -2021,7 +2049,8 @@
                  (smt-is-ctor "VPairDataList" wrapped)
                  (smt-not (smt-any (map car branches))))))))
 
-  (define (dynamic-pair-case-parts fuel environment value alternatives data?)
+  (define (dynamic-pair-case-parts fuel environment value alternatives data?
+                                   builtin-type)
     (let ((constructor-name (if data? "VPairData" "VPair")))
       (if (> (length alternatives) 1)
           (cons '() (smt-is-ctor constructor-name value))
@@ -2049,9 +2078,15 @@
                                     (smt-app "pdsnd" (list value)))))
                                  (list
                                   (sym-value-dynamic
-                                   (smt-app "vfst" (list value)))
+                                   (smt-app "vfst" (list value))
+                                   (and (pair? builtin-type)
+                                        (eq? (car builtin-type) 'pair)
+                                        (cadr builtin-type)))
                                   (sym-value-dynamic
-                                   (smt-app "vsnd" (list value))))))))))))
+                                   (smt-app "vsnd" (list value))
+                                   (and (pair? builtin-type)
+                                        (eq? (car builtin-type) 'pair)
+                                        (caddr builtin-type))))))))))))
                   (cons branches
                         (smt-and (smt-is-ctor constructor-name value)
                                  (smt-not (smt-any (map car branches)))))))))))
@@ -2067,7 +2102,8 @@
                   alternatives))
       ((dynamic)
        (dynamic-case-branches fuel environment (vector-ref value 1)
-                              alternatives))
+                              alternatives
+                              (symbolic-value-builtin-type value)))
       ((constant)
        (let ((constant (vector-ref value 1)))
          (case (sym-constant-tag constant)
@@ -2078,10 +2114,10 @@
                                     alternatives))
            ((constant-list)
             (case-list fuel environment (vector-ref constant 1)
-                       alternatives #f))
+                       alternatives #f (vector-ref constant 3)))
            ((data-list)
             (case-list fuel environment (vector-ref constant 1)
-                       alternatives #t))
+                       alternatives #t 'data))
            ((pair-data-list)
             (case-pair-data-list
              fuel environment (vector-ref constant 1) alternatives))
@@ -2412,15 +2448,33 @@
            (head-pair-data (project-pair-data head))
            (constant-list (project-constant-list tail))
            (head-value (project-constant-value head))
+           (tail-type (symbolic-value-builtin-type tail))
+           (tail-element-type
+            (and (pair? tail-type) (eq? (car tail-type) 'list)
+                 (cadr tail-type)))
+           (head-type (symbolic-value-builtin-type head))
            (data-ok
             (smt-and (projection-guard data-list)
                      (projection-guard head-data)))
            (pair-data-ok
             (smt-and (projection-guard pair-data-list)
                      (projection-guard head-pair-data)))
-           (constant-ok
+           (constant-shape-ok
             (smt-and (projection-guard constant-list)
-                     (projection-guard head-value))))
+                     (projection-guard head-value)))
+           (constant-type-known? (and tail-element-type head-type #t))
+           (constant-type-ok?
+            (and constant-type-known?
+                 (equal? tail-element-type head-type)))
+           (constant-ok
+            (if constant-type-ok? constant-shape-ok smt-false))
+           (constant-type-error
+            (if (and constant-type-known? (not constant-type-ok?))
+                constant-shape-ok smt-false))
+           (constant-type-timeout
+            (if constant-type-known? smt-false constant-shape-ok))
+           (recognized-shape
+            (smt-or data-ok (smt-or pair-data-ok constant-shape-ok))))
       (list
        (outcome-ok
         data-ok
@@ -2440,15 +2494,20 @@
        (outcome-ok
         constant-ok
         (constant-list-cons-value (projection-value head-value) tail))
-       (outcome-error
-        (smt-not (smt-or data-ok
-                         (smt-or pair-data-ok constant-ok)))))))
+       (outcome-error constant-type-error)
+       (outcome-error (smt-not recognized-shape))
+       (outcome-timeout constant-type-timeout))))
 
   (define (symbolic-list-accessor name arguments)
     (let* ((values (car arguments))
            (data-list (project-data-list values))
            (pair-data-list (project-pair-data-list values))
            (constant-list (project-constant-list values))
+           (constant-list-type (symbolic-value-builtin-type values))
+           (constant-element-type
+            (and (pair? constant-list-type)
+                 (eq? (car constant-list-type) 'list)
+                 (cadr constant-list-type)))
            (data-nonempty
             (smt-and (projection-guard data-list)
                      (smt-not
@@ -2491,7 +2550,8 @@
          (outcome-ok
           constant-nonempty
           (sym-value-dynamic
-           (smt-app "vhead" (list (projection-value constant-list)))))
+           (smt-app "vhead" (list (projection-value constant-list)))
+           constant-element-type))
          nonempty-error))
        ((string=? name "tailList")
         (list
@@ -2580,13 +2640,34 @@
       (let* ((value (car arguments))
              (pairs (project-pair-data-list value))
              (generic (project-constant-list value))
-             (generic-valid
+             (generic-type (symbolic-value-builtin-type value))
+             (generic-element-type
+              (and (pair? generic-type) (eq? (car generic-type) 'list)
+                   (cadr generic-type)))
+             (generic-type-known? (and generic-element-type #t))
+             (generic-type-ok?
+              (and generic-type-known?
+                   (equal? generic-element-type '(pair data data))))
+             (generic-shape-valid
               (smt-and
                (projection-guard generic)
                (smt-app "vlist_pair_data"
                         (list (projection-value generic)))))
-             (accepted
-              (smt-or (projection-guard pairs) generic-valid)))
+             (generic-valid
+              (if generic-type-ok? generic-shape-valid smt-false))
+             (generic-error
+              (cond
+               ((not generic-type-known?) smt-false)
+               (generic-type-ok?
+                (smt-and (projection-guard generic)
+                         (smt-not generic-shape-valid)))
+               (else (projection-guard generic))))
+             (generic-timeout
+              (if generic-type-known?
+                  smt-false (projection-guard generic)))
+             (recognized
+              (smt-or (projection-guard pairs)
+                      (projection-guard generic))))
         (list
          (outcome-ok
           (projection-guard pairs)
@@ -2602,7 +2683,9 @@
              (list
               (smt-app "vlist_to_dplist"
                        (list (projection-value generic))))))))
-         (outcome-error (smt-not accepted)))))
+         (outcome-error generic-error)
+         (outcome-error (smt-not recognized))
+         (outcome-timeout generic-timeout))))
      ((and (string=? name "listData") (= (length arguments) 1))
       (checked-constant
        (projection-map
@@ -2785,31 +2868,46 @@
       (let* ((value (car arguments))
              (indices (cadr arguments))
              (bytes (caddr arguments))
+             (indices-type (symbolic-value-builtin-type indices))
+             (indices-element-type
+              (and (pair? indices-type) (eq? (car indices-type) 'list)
+                   (cadr indices-type)))
+             (indices-type-known? (and indices-element-type #t))
+             (indices-type-ok? (eq? indices-element-type 'integer))
              (projected
               (projection-map3
                (lambda (bytes indices value)
                  (vector bytes indices value))
                (project-bytes bytes) (project-constant-list indices)
                (project-bool value))))
-        (checked-continuation
-         projected
-         (lambda (values)
-           (let* ((bytes-expression (vector-ref values 0))
-                  (indices-expression (vector-ref values 1))
-                  (value-expression (vector-ref values 2))
-                  (defined
-                   (smt-app "uplc_writeBits_defined"
-                            (list bytes-expression indices-expression
-                                  value-expression))))
-             (list
-              (outcome-ok
-               defined
-               (sym-value-constant
-                (sym-constant-bytes
-                 (smt-app "uplc_writeBits"
-                          (list bytes-expression indices-expression
-                                value-expression)))))
-              (outcome-error (smt-not defined))))))))
+        (let ((guard (projection-guard projected)))
+          (append
+           (if indices-type-ok?
+               (let* ((values (projection-value projected))
+                      (bytes-expression (vector-ref values 0))
+                      (indices-expression (vector-ref values 1))
+                      (value-expression (vector-ref values 2))
+                      (defined
+                       (smt-app "uplc_writeBits_defined"
+                                (list bytes-expression indices-expression
+                                      value-expression))))
+                 (list
+                  (outcome-ok
+                   (smt-and guard defined)
+                   (sym-value-constant
+                    (sym-constant-bytes
+                     (smt-app "uplc_writeBits"
+                              (list bytes-expression indices-expression
+                                    value-expression)))))
+                  (outcome-error (smt-and guard (smt-not defined)))))
+               '())
+           (list
+            (outcome-error
+             (if (and indices-type-known? (not indices-type-ok?))
+                 guard smt-false))
+            (outcome-error (smt-not guard))
+            (outcome-timeout
+             (if indices-type-known? smt-false guard)))))))
      ((and (string=? name "replicateByte") (= (length arguments) 2))
       (let* ((byte (car arguments)) (count (cadr arguments))
              (projected
@@ -2940,6 +3038,10 @@
      ((and (string=? name "dropList") (= (length arguments) 2))
       (let* ((unroll-fuel (if (integer? fuel) (min fuel 64) 32))
              (values (car arguments)) (count (cadr arguments))
+             (constant-type (symbolic-value-builtin-type values))
+             (constant-element-type
+              (and (pair? constant-type) (eq? (car constant-type) 'list)
+                   (cadr constant-type)))
              (constant-projection
               (projection-map2
                cons
@@ -2967,7 +3069,8 @@
           constant-result
           (lambda (expression)
             (sym-value-constant
-             (sym-constant-list expression length-unknown))))
+             (sym-constant-list
+              expression length-unknown constant-element-type))))
          (bounded-drop-outcomes
           data-result
           (lambda (expression)
@@ -2987,6 +3090,10 @@
               (projection-guard pair-data-projection)))))))))
      ((and (string=? name "indexArray") (= (length arguments) 2))
       (let* ((index (car arguments)) (array (cadr arguments))
+             (array-type (symbolic-value-builtin-type array))
+             (array-element-type
+              (and (pair? array-type) (eq? (car array-type) 'array)
+                   (cadr array-type)))
              (projected
               (projection-map2 cons (project-array array)
                                (project-integer index))))
@@ -3006,7 +3113,8 @@
                in-range
                (sym-value-dynamic
                 (smt-app "vlist_index"
-                         (list index-expression array-expression))))
+                         (list index-expression array-expression))
+                array-element-type))
               (outcome-error (smt-not in-range))))))))
      ((and (string=? name "lengthOfArray") (= (length arguments) 1))
       (checked-constant
@@ -3015,8 +3123,14 @@
         (project-array (car arguments)))
        sym-constant-integer))
      ((and (string=? name "listToArray") (= (length arguments) 1))
-      (checked-constant
-       (project-constant-list (car arguments)) sym-constant-array))
+      (let* ((value (car arguments))
+             (type (symbolic-value-builtin-type value))
+             (element-type
+              (and (pair? type) (eq? (car type) 'list) (cadr type))))
+        (checked-constant
+         (project-constant-list value)
+         (lambda (expression)
+           (sym-constant-array expression element-type)))))
      (else #f)))
 
   ;; CIP-153 Value is kept as its canonical Data map in the symbolic IR.
@@ -4427,8 +4541,8 @@
                      (sym-constant-pair-data-list
                       (smt-app "dpTail" (list expression))))))
                   (else
-                   (list (field-from-value-list expression)
-                         (tail-from-value-list expression)))))
+                   (list (field-from-value-list expression #f)
+                         (tail-from-value-list expression #f)))))
                (cons-analysis
                 (compile-native-selected-alternative
                  context binding variant fuel-name fuel-kind environment
@@ -4702,7 +4816,7 @@
                  (sym-value-constant
                   (sym-constant-list
                    (smt-sym (list-ref argument-names list-prefix-count))
-                   length-unknown)))))
+                   length-unknown #f)))))
               ((dlist)
                (append
                 list-prefix-values

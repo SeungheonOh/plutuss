@@ -10,24 +10,33 @@
 
 (include "Test/SMT/ported/test-support.ss")
 
-;;; Strict recursive-Const identity regressions.  The element type annotation
-;;; is not a substitute for the actual Const constructor: ConstList,
-;;; ConstPairDataList, and the other specialized list constants have different
-;;; CEK observations even where their recursive builtin types coincide.
+;;; Recursive typed-container regressions.  Data-specialized and generic
+;;; internal constructors with the same UPLC BuiltinType interoperate, while
+;;; generic lists must retain their element type even when empty.
 
-;;; A specialized pair-data list is not a generic ConstList.
+(define (cek-errors? term)
+  (guard (condition (else #t))
+    (uplc-eval term)
+    #f))
+
+;;; mkNilPairData returns `(list (pair data data))`, so every polymorphic list
+;;; builtin accepts it.
 (define null-specialized-pair-data-list
   (uplc-call "nullList" 1
    (list (uplc-call "mkNilPairData" 0 (list uplc-unit)))))
+(check-equal 'cek-null-mk-nil-pair-data
+             (uplc-eval null-specialized-pair-data-list)
+             (uplc-bool #t))
 (expect-compiled-status
- 'null-mk-nil-pair-data-errors 'sat
+ 'null-mk-nil-pair-data-succeeds 'sat
+ (compile-bool-true 120 '() null-specialized-pair-data-list))
+(expect-compiled-status
+ 'null-mk-nil-pair-data-does-not-error 'unsat
  (compile-error 120 '() null-specialized-pair-data-list))
-(expect-compiled-status
- 'null-mk-nil-pair-data-does-not-succeed 'unsat
- (compile-succeeds 120 '() null-specialized-pair-data-list))
 
-;;; An empty generic ConstList remains valid regardless of its element type;
-;;; WriteBits never observes an element when the list is empty.
+;;; writeBits requires `(list integer)` even when the list is empty.
+(define empty-integer-const-list
+  (vector 'con (cons '(list integer) '())))
 (define empty-bool-const-list
   (vector 'con (cons '(list bool) '())))
 (define unchanged-by-empty-write
@@ -36,18 +45,30 @@
    (list
     (uplc-call "writeBits" 0
                (list (uplc-bytes (bytevector #x12 #x34))
-                     empty-bool-const-list (uplc-bool #t)))
+                     empty-integer-const-list (uplc-bool #t)))
     (uplc-bytes (bytevector #x12 #x34)))))
 (expect-compiled-status
- 'write-bits-empty-bool-list-succeeds 'sat
+ 'write-bits-empty-integer-list-succeeds 'sat
  (compile-bool-true 120 '() unchanged-by-empty-write))
 (expect-compiled-status
- 'write-bits-empty-bool-list-not-error 'unsat
+ 'write-bits-empty-integer-list-not-error 'unsat
  (compile-error 120 '() unchanged-by-empty-write))
 
-;;; This source is a generic `(list (pair data data))`, not the specialized
-;;; ConstPairDataList constructor consumed by MapData.  A recursive type match
-;;; alone must not silently change the Const identity.
+(define write-with-wrong-empty-list
+  (uplc-call "writeBits" 0
+             (list (uplc-bytes (bytevector #x12 #x34))
+                   empty-bool-const-list (uplc-bool #t))))
+(check-true 'cek-write-bits-rejects-empty-bool-list
+            (cek-errors? write-with-wrong-empty-list))
+(expect-compiled-status
+ 'write-bits-empty-bool-list-errors 'sat
+ (compile-error 120 '() write-with-wrong-empty-list))
+(expect-compiled-status
+ 'write-bits-empty-bool-list-does-not-succeed 'unsat
+ (compile-succeeds 120 '() write-with-wrong-empty-list))
+
+;;; mapData accepts the canonical generic `(list (pair data data))` used by the
+;;; official Plutus conformance fixture.
 (define pair-data-value
   (cons (list 'I 1) (list 'I 2)))
 (define generic-pair-data-list-source
@@ -55,14 +76,18 @@
           (cons '(list (pair data data)) (list pair-data-value))))
 (define map-data-on-generic-pair-list
   (uplc-call "mapData" 0 (list generic-pair-data-list-source)))
+(check-equal
+ 'cek-map-data-generic-pair-list
+ (uplc-eval map-data-on-generic-pair-list)
+ (uplc-data (list 'Map (list pair-data-value))))
 (expect-compiled-status
- 'map-data-generic-pair-list-errors 'sat
- (smt-compile-error 120 '() map-data-on-generic-pair-list))
-(expect-compiled-status
- 'map-data-generic-pair-list-does-not-succeed 'unsat
+ 'map-data-generic-pair-list-succeeds 'sat
  (smt-compile-succeeds 120 '() map-data-on-generic-pair-list))
+(expect-compiled-status
+ 'map-data-generic-pair-list-does-not-error 'unsat
+ (smt-compile-error 120 '() map-data-on-generic-pair-list))
 
-;;; Build a genuinely generic, heterogeneous ConstList whose elements are
+;;; Build a genuinely generic ConstList whose homogeneous elements are
 ;;; PairData constants, then select it through a symbolic UPLC conditional.
 ;;; Every successful branch must retain the generic `constant-list` IR tag,
 ;;; whose first-order encoding is VList rather than VPairDataList.
@@ -74,9 +99,11 @@
   (vector 'con
           (cons '(pair data data)
                 (cons (list 'I 1) (list 'I 3)))))
+(define empty-generic-pair-list
+  (vector 'con (cons '(list (pair data data)) '())))
 (define generic-pair-list-one
   (uplc-call "mkCons" 1
-             (list pair-data-constant-12 empty-bool-const-list)))
+             (list pair-data-constant-12 empty-generic-pair-list)))
 (define generic-pair-list-two
   (uplc-call "mkCons" 1
              (list pair-data-constant-13 generic-pair-list-one)))
@@ -127,5 +154,62 @@
 (expect-compiled-status
  'selected-generic-list-not-error 'unsat
  (smt-compile-error 120 (list bool-declaration) selected-first-field))
+
+(define selected-map-data
+  (uplc-call "mapData" 0 (list selected-generic-pair-list)))
+(expect-compiled-status
+ 'selected-generic-map-data-succeeds 'sat
+ (smt-compile-succeeds 120 (list bool-declaration) selected-map-data))
+(expect-compiled-status
+ 'selected-generic-map-data-not-error 'unsat
+ (smt-compile-error 120 (list bool-declaration) selected-map-data))
+
+;;; The same PairData head cannot be inserted into `(list bool)` merely because
+;;; that tail happens to be empty.
+(define pair-data-into-bool-list
+  (uplc-call "mkCons" 1
+             (list pair-data-constant-12 empty-bool-const-list)))
+(check-true 'cek-mk-cons-retains-empty-list-type
+            (cek-errors? pair-data-into-bool-list))
+(expect-compiled-status
+ 'mk-cons-wrong-element-type-errors 'sat
+ (smt-compile-error 120 '() pair-data-into-bool-list))
+(expect-compiled-status
+ 'mk-cons-wrong-element-type-does-not-succeed 'unsat
+ (smt-compile-succeeds 120 '() pair-data-into-bool-list))
+
+;;; Joining two generic lists must not erase their distinct element types.
+(define selected-empty-index-list
+  (uplc-call "ifThenElse" 1
+             (list (smt-parameter 1)
+                   empty-integer-const-list empty-bool-const-list)))
+(define write-selected-empty-list
+  (uplc-call "writeBits" 0
+             (list (uplc-bytes (bytevector #x12))
+                   selected-empty-index-list (uplc-bool #t))))
+(define (fixed-bool name value)
+  (let ((declaration (symbolic-boolean name)))
+    (symbolic-declaration-with-assumptions
+     declaration
+     (list
+      (smt-eq (smt-sym (symbolic-declaration-name declaration))
+              (smt-bool value))))))
+(define choose-integer-list (fixed-bool "choose_integer_list" #t))
+(define choose-bool-list (fixed-bool "choose_bool_list" #f))
+(expect-compiled-status
+ 'typed-list-join-success-branch 'sat
+ (smt-compile-succeeds
+  120 (list choose-integer-list) write-selected-empty-list))
+(expect-compiled-status
+ 'typed-list-join-success-branch-not-error 'unsat
+ (smt-compile-error
+  120 (list choose-integer-list) write-selected-empty-list))
+(expect-compiled-status
+ 'typed-list-join-error-branch 'sat
+ (smt-compile-error 120 (list choose-bool-list) write-selected-empty-list))
+(expect-compiled-status
+ 'typed-list-join-error-branch-not-success 'unsat
+ (smt-compile-succeeds
+  120 (list choose-bool-list) write-selected-empty-list))
 
 (finish-tests "recursive-const-identity")
