@@ -1875,6 +1875,13 @@
                 (dynamic-list-case-parts
                  fuel environment value data-list alternatives #t)
                 (cons '() smt-false)))
+           (pair-data-list
+            (smt-app "unVPairDataList" (list value)))
+           (pair-data-list-parts
+            (if (possible? "VPairDataList")
+                (dynamic-pair-data-list-case-parts
+                 fuel environment value pair-data-list alternatives)
+                (cons '() smt-false)))
            (pair-parts
             (if (possible? "VPair")
                 (dynamic-pair-case-parts
@@ -1912,16 +1919,18 @@
              (map (lambda (name) (smt-is-ctor name value))
                   (filter
                    possible?
-                   '("VBytes" "VString" "VData" "VPairDataList"
-                     "VArray" "VG1" "VG2" "VMlResult")))))
+                   '("VBytes" "VString" "VData" "VArray"
+                     "VG1" "VG2" "VMlResult")))))
            (branches
             (append bool-branches unit-branches integer-branches
                     (car list-parts) (car data-list-parts)
+                    (car pair-data-list-parts)
                     (car pair-parts) (car pair-data-parts)
                     constructor-branches))
            (errors
             (list bool-error unit-error integer-error
                   (cdr list-parts) (cdr data-list-parts)
+                  (cdr pair-data-list-parts)
                   (cdr pair-parts) (cdr pair-data-parts)
                   constructor-error unsupported-error)))
       (branch-outcomes branches errors)))
@@ -1966,6 +1975,51 @@
             (cons branches
                   (smt-and (smt-is-ctor wrapper-name wrapped)
                            (smt-not (smt-any (map car branches)))))))))
+
+  ;; Return (branches . error-expression).  Pair-data lists use their own
+  ;; first-order representation: each cons head is exposed to UPLC as a
+  ;; PairData value and the tail remains a PairDataList.
+  (define (dynamic-pair-data-list-case-parts
+           fuel environment wrapped list-value alternatives)
+    (if (> (length alternatives) 2)
+        (cons '() (smt-is-ctor "VPairDataList" wrapped))
+        (let* ((nil-alternative (list-ref/option alternatives 1))
+               (cons-alternative (list-ref/option alternatives 0))
+               (nil-branch
+                (if nil-alternative
+                    (list
+                     (cons
+                      (smt-all
+                       (list (smt-is-ctor "VPairDataList" wrapped)
+                             (smt-is-ctor "DPNil" list-value)))
+                      (symbolic-evaluate fuel environment nil-alternative)))
+                    '()))
+               (cons-branch
+                (if cons-alternative
+                    (list
+                     (cons
+                      (smt-all
+                       (list (smt-is-ctor "VPairDataList" wrapped)
+                             (smt-not (smt-is-ctor "DPNil" list-value))))
+                      (bind-outcomes
+                       (symbolic-evaluate fuel environment cons-alternative)
+                       (lambda (alternative)
+                         (symbolic-apply-list
+                          fuel alternative
+                          (list
+                           (sym-value-constant
+                            (sym-constant-pair-data
+                             (smt-app "dpKey" (list list-value))
+                             (smt-app "dpValue" (list list-value))))
+                           (sym-value-constant
+                            (sym-constant-pair-data-list
+                             (smt-app "dpTail" (list list-value))))))))))
+                    '()))
+               (branches (append cons-branch nil-branch)))
+          (cons branches
+                (smt-and
+                 (smt-is-ctor "VPairDataList" wrapped)
+                 (smt-not (smt-any (map car branches))))))))
 
   (define (dynamic-pair-case-parts fuel environment value alternatives data?)
     (let ((constructor-name (if data? "VPairData" "VPair")))

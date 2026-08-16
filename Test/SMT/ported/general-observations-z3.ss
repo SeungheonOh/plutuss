@@ -117,6 +117,67 @@
 (check "dynamic Val can be non-integer" 'sat
        (status (expectation-not-kind 'integer) 10 dynamic (smt-parameter 1)))
 
+;; A PairDataList can become a dynamic Val after passing through a generic
+;; outer list.  Case must still observe its specialized nil/cons structure.
+(define (nested-map-entries data-term)
+  (uplc
+   [(force (builtin headList))
+    [(force (builtin mkCons))
+     [(builtin unMapData) ,data-term]
+     (con (list (list (pair data data))) ())]]))
+
+(define (case-nested-map-entries data-term)
+  (uplc
+   (case ,(nested-map-entries data-term)
+     (lam entry
+       (lam rest
+         [(force (builtin ifThenElse))
+          [(builtin equalsInteger)
+           [(builtin unIData)
+            [(force (force (builtin fstPair))) entry]]
+           (con integer 1)]
+          [(force (builtin nullList)) rest]
+          (con bool #f)]))
+     (con bool #t))))
+
+(define (fixed-data name data)
+  (let* ((declaration (symbolic-data name))
+         (symbol (smt-sym (symbolic-declaration-name declaration))))
+    (symbolic-declaration-with-assumptions
+     declaration (list (smt-eq symbol (smt-data-lit data))))))
+
+(define empty-map-data (list 'Map '()))
+(define singleton-map-data
+  (list 'Map (list (cons (list 'I 1) (list 'I 2)))))
+(define empty-map-case
+  (case-nested-map-entries (uplc (con data (Map)))))
+(define singleton-map-case
+  (case-nested-map-entries
+   (uplc (con data (Map ((I 1) (I 2)))))))
+(define symbolic-map-case
+  (case-nested-map-entries (smt-parameter 1)))
+
+(check "CEK cases on a dynamically boxed empty map-entry list" #t
+       (equal? (uplc-eval empty-map-case) true-term))
+(check "CEK cases on a dynamically boxed map-entry cons" #t
+       (equal? (uplc-eval singleton-map-case) true-term))
+(check "SMT cases on a dynamically boxed empty map-entry list" 'sat
+       (status (expectation-bool #t) 80
+               (list (fixed-data "empty_map" empty-map-data))
+               symbolic-map-case))
+(check "dynamic empty map-entry list does not become an error" 'unsat
+       (status expectation-error 80
+               (list (fixed-data "empty_map_error" empty-map-data))
+               symbolic-map-case))
+(check "SMT preserves dynamic map-entry head and tail" 'sat
+       (status (expectation-bool #t) 80
+               (list (fixed-data "singleton_map" singleton-map-data))
+               symbolic-map-case))
+(check "dynamic map-entry cons does not become an error" 'unsat
+       (status expectation-error 80
+               (list (fixed-data "singleton_map_error" singleton-map-data))
+               symbolic-map-case))
+
 ;; Regression for the two independent resources used by dynamic constructor
 ;; case dispatch.  CEK applyList reuses semantic fuel for every field.  The
 ;; compiler may stop unfolding an arbitrarily long SMT ValList, but at that
