@@ -7,7 +7,8 @@
 (library (cip143 uplc-script-context)
   (export ledger-v3-transfer-script-context-valid?
           reachable-wsc-pre-state?
-          wsc-transfer-script-context-valid?)
+          wsc-transfer-script-context-valid?
+          wsc-transfer-script-context-valid?/bounded)
   (import (chezscheme)
           (plutuss builtins))
 
@@ -202,6 +203,63 @@
                  (app self (uplc-list-tail remaining)))))))))
       (app (app canonical-pfix functional) items)))
 
+  ;; Build a finite UPLC decision tree for `length(items) <= maximum`.
+  ;; This is deliberately host-unrolled rather than expressed with pfix: the
+  ;; cardinality bound is part of the symbolic input domain and must not move
+  ;; when CEK recursion fuel changes.
+  (define (list-length-at-most? items maximum)
+    (unless (and (integer? maximum) (exact? maximum) (>= maximum 0))
+      (assertion-violation
+       'uplc-script-context
+       "collection maximum must be a nonnegative exact integer"
+       maximum))
+    (let build ((remaining items) (slots maximum))
+      (if (= slots 0)
+          (null-list? remaining)
+          (lazy-if
+           (null-list? remaining)
+           true-term
+           (build (uplc-list-tail remaining) (- slots 1))))))
+
+  (define (data-list-length-at-most? datum maximum)
+    (lazy-if
+     (data-list? datum)
+     (list-length-at-most? (unlist datum) maximum)
+     false-term))
+
+  (define (data-map-length-at-most? datum maximum)
+    (lazy-if
+     (data-map? datum)
+     (list-length-at-most? (unmap datum) maximum)
+     false-term))
+
+  ;; A fused finite traversal both validates every element and rejects a
+  ;; nonempty tail at the cardinality ceiling.  Unlike `all-list-elements?`,
+  ;; the generated UPLC contains no fixpoint.
+  (define (all-list-elements-at-most? items maximum element-valid?)
+    (unless (and (integer? maximum) (exact? maximum) (>= maximum 0))
+      (assertion-violation
+       'uplc-script-context
+       "collection maximum must be a nonnegative exact integer"
+       maximum))
+    (let build ((remaining items) (slots maximum))
+      (if (= slots 0)
+          (null-list? remaining)
+          (lazy-if
+           (null-list? remaining)
+           true-term
+           (bind
+            "bounded_list_item" (uplc-list-head remaining)
+            (lazy-and
+             (element-valid? (var "bounded_list_item"))
+             (build (uplc-list-tail remaining) (- slots 1))))))))
+
+  (define (all-map-entries-at-most? entries maximum entry-valid?)
+    (all-list-elements-at-most?
+     entries maximum
+     (lambda (entry)
+       (entry-valid? (pair-first entry) (pair-second entry)))))
+
   (define (all-map-entries? entries entry-valid?)
     (let* ((self (var "map_self"))
            (remaining (var "map_remaining"))
@@ -242,6 +300,30 @@
                  true-term
                  (app self (uplc-list-tail remaining)))))))))
       (app (app canonical-pfix functional) entries)))
+
+  (define (map-contains-data-entry-at-most?
+           entries maximum target-key target-value)
+    (unless (and (integer? maximum) (exact? maximum) (>= maximum 0))
+      (assertion-violation
+       'uplc-script-context
+       "collection maximum must be a nonnegative exact integer"
+       maximum))
+    (let build ((remaining entries) (slots maximum))
+      (if (= slots 0)
+          false-term
+          (lazy-if
+           (null-list? remaining)
+           false-term
+           (bind
+            "bounded_entry_search_entry" (uplc-list-head remaining)
+            (lazy-if
+             (lazy-and
+              (data-equal?
+               (pair-first (var "bounded_entry_search_entry")) target-key)
+              (data-equal?
+               (pair-second (var "bounded_entry_search_entry")) target-value))
+             true-term
+             (build (uplc-list-tail remaining) (- slots 1))))))))
 
   (define (nonnegative-integer-data? datum)
     (lazy-if
@@ -432,6 +514,24 @@
            true-term)))
      false-term))
 
+  ;; Match the finite frontiers used by the compiler's UPLC Value builtins.
+  ;; The outer map contains currency policies and every value is an inner
+  ;; token-name map.  This predicate constrains only those cardinalities; the
+  ;; canonical encoding and quantity rules are still checked by
+  ;; `canonical-value-valid?` through the real UPLC builtins.
+  (define (value-cardinality-bounded?
+           datum policy-maximum token-maximum)
+    (lazy-if
+     (data-map? datum)
+     (all-map-entries-at-most?
+      (unmap datum) policy-maximum
+      (lambda (ignored-policy token-map)
+        (lazy-if
+         (data-map? token-map)
+         (list-length-at-most? (unmap token-map) token-maximum)
+         false-term)))
+     false-term))
+
   (define (tx-out-valid-with-datum? datum output-datum-validator)
     (constructor-valid?
      datum 0
@@ -445,6 +545,21 @@
 
   (define (tx-out-valid? datum)
     (tx-out-valid-with-datum? datum wsc-output-datum-valid?))
+
+  (define (tx-out-valid?/bounded
+           datum policy-maximum token-maximum)
+    (constructor-valid?
+     datum 0
+     (list address-valid?
+           (lambda (value)
+             (lazy-and
+              (value-cardinality-bounded?
+               value policy-maximum token-maximum)
+              (lazy-and
+               (canonical-value-valid? value #t)
+               (ada-headed-ledger-value? value))))
+           wsc-output-datum-valid?
+           maybe-script-hash-valid?)))
 
   (define (ledger-tx-out-valid? datum)
     ;; This is intentionally the Ledger *envelope* used for the proof
@@ -479,6 +594,20 @@
   (define (tx-input-list-valid? datum)
     (tx-input-list-valid-with-output? datum tx-in-info-valid?))
 
+  (define (tx-input-list-valid?/bounded
+           datum maximum policy-maximum token-maximum)
+    (list-data-valid?
+     datum
+     (lambda (items)
+       (all-list-elements-at-most?
+        items maximum
+        (lambda (tx-in)
+          (tx-in-info-valid-with-output?
+           tx-in
+           (lambda (tx-out)
+             (tx-out-valid?/bounded
+              tx-out policy-maximum token-maximum))))))))
+
   (define (ledger-tx-input-list-valid? datum)
     (tx-input-list-valid-with-output? datum ledger-tx-in-info-valid?))
 
@@ -489,6 +618,17 @@
 
   (define (tx-output-list-valid? datum)
     (tx-output-list-valid-with-output? datum tx-out-valid?))
+
+  (define (tx-output-list-valid?/bounded
+           datum maximum policy-maximum token-maximum)
+    (list-data-valid?
+     datum
+     (lambda (items)
+       (all-list-elements-at-most?
+        items maximum
+        (lambda (tx-out)
+          (tx-out-valid?/bounded
+           tx-out policy-maximum token-maximum))))))
 
   (define (ledger-tx-output-list-valid? datum)
     (tx-output-list-valid-with-output? datum ledger-tx-out-valid?))
@@ -503,10 +643,26 @@
           (lazy-and (credential-valid? credential)
                     (nonnegative-integer-data? amount)))))))
 
+  (define (withdrawals-valid?/bounded datum maximum)
+    (map-data-valid?
+     datum
+     (lambda (entries)
+       (all-map-entries-at-most?
+        entries maximum
+        (lambda (credential amount)
+          (lazy-and (credential-valid? credential)
+                    (nonnegative-integer-data? amount)))))))
+
   (define (signatories-valid? datum)
     (list-data-valid?
      datum
      (lambda (items) (all-list-elements? items data-bytes?))))
+
+  (define (signatories-valid?/bounded datum maximum)
+    (list-data-valid?
+     datum
+     (lambda (items)
+       (all-list-elements-at-most? items maximum data-bytes?))))
 
   (define (integer-list-valid? datum nonempty?)
     (list-data-valid?
@@ -527,6 +683,12 @@
      datum
      (lambda (items) (all-list-elements? items mint-proof-valid?))))
 
+  (define (mint-proof-list-valid?/bounded datum maximum)
+    (list-data-valid?
+     datum
+     (lambda (items)
+       (all-list-elements-at-most? items maximum mint-proof-valid?))))
+
   (define (transfer-redeemer-valid? datum)
     (constructor-valid?
       datum 0
@@ -535,6 +697,23 @@
       (lambda (indices) (integer-list-valid? indices #f))
       (lambda (indices) (integer-list-valid? indices #f))
       mint-proof-list-valid?
+      nonnegative-integer-data?)))
+
+  (define (integer-list-valid?/bounded datum maximum)
+    (list-data-valid?
+     datum
+     (lambda (items)
+       (all-list-elements-at-most?
+        items maximum nonnegative-integer-data?))))
+
+  (define (transfer-redeemer-valid?/bounded datum maximum)
+    (constructor-valid?
+     datum 0
+     (list
+      (lambda (proofs) (integer-list-valid?/bounded proofs maximum))
+      (lambda (indices) (integer-list-valid?/bounded indices maximum))
+      (lambda (indices) (integer-list-valid?/bounded indices maximum))
+      (lambda (proofs) (mint-proof-list-valid?/bounded proofs maximum))
       nonnegative-integer-data?)))
 
   (define (rewarding-script-info-valid? datum)
@@ -607,6 +786,49 @@
         (canonical-value-valid? mint #f)
         (mint-excludes-ada? mint)))))
 
+  (define (tx-info-valid?/bounded
+           datum input-maximum reference-input-maximum output-maximum
+           auxiliary-maximum policy-maximum token-maximum)
+    (constructor-valid?
+     datum 0
+     (list
+      (lambda (inputs)
+        (tx-input-list-valid?/bounded
+         inputs input-maximum policy-maximum token-maximum))
+      (lambda (reference-inputs)
+        (tx-input-list-valid?/bounded
+         reference-inputs reference-input-maximum
+         policy-maximum token-maximum))
+      (lambda (outputs)
+        (tx-output-list-valid?/bounded
+         outputs output-maximum policy-maximum token-maximum))
+      data-int?                            ; fee
+      (lambda (mint)
+        (lazy-and
+         (value-cardinality-bounded?
+          mint policy-maximum token-maximum)
+         (lazy-and
+          (canonical-value-valid? mint #f)
+          (mint-excludes-ada? mint))))
+      (lambda (certificates)
+        (data-list-length-at-most? certificates auxiliary-maximum))
+      (lambda (withdrawals)
+        (withdrawals-valid?/bounded withdrawals auxiliary-maximum))
+      validity-range-valid?
+      (lambda (signatories)
+        (signatories-valid?/bounded signatories auxiliary-maximum))
+      (lambda (redeemers)
+        (data-map-length-at-most? redeemers auxiliary-maximum))
+      (lambda (datums)
+        (data-map-length-at-most? datums auxiliary-maximum))
+      data-bytes?                          ; transaction id
+      (lambda (votes)
+        (data-map-length-at-most? votes auxiliary-maximum))
+      (lambda (proposals)
+        (data-list-length-at-most? proposals auxiliary-maximum))
+      maybe-integer-valid?
+      maybe-integer-valid?)))
+
   (define (ledger-tx-info-valid? datum)
     (tx-info-valid-with-collections?
      datum ledger-tx-input-list-valid? ledger-tx-output-list-valid?
@@ -673,6 +895,17 @@
       (map-contains-data-entry?
        redeemer-entries script-info redeemer)))
 
+  (define (current-redeemer-present?/bounded context maximum)
+    (let* ((context-fields (pair-second (unconstr context)))
+           (tx-info (uplc-list-at context-fields 0))
+           (redeemer (uplc-list-at context-fields 1))
+           (script-info (uplc-list-at context-fields 2))
+           (tx-info-fields (pair-second (unconstr tx-info)))
+           (redeemer-entries
+            (unmap (uplc-list-at tx-info-fields 9))))
+      (map-contains-data-entry-at-most?
+       redeemer-entries maximum script-info redeemer)))
+
   ;; The experiment's reachable WSC pre-state domain keeps arbitrary inline
   ;; datums only in the one deliberately unrelated form `I 42`; protocol
   ;; datums must use one of WSC's two runtime layouts.  Ledger structure and
@@ -714,4 +947,20 @@
             transfer-redeemer-valid?
             rewarding-script-info-valid?))
      (current-redeemer-present? context)))
+
+  (define (wsc-transfer-script-context-valid?/bounded
+           context input-maximum reference-input-maximum output-maximum
+           auxiliary-maximum policy-maximum token-maximum)
+    (lazy-and
+     (constructor-valid?
+      context 0
+      (list
+       (lambda (tx-info)
+         (tx-info-valid?/bounded
+          tx-info input-maximum reference-input-maximum output-maximum
+          auxiliary-maximum policy-maximum token-maximum))
+       (lambda (redeemer)
+         (transfer-redeemer-valid?/bounded redeemer auxiliary-maximum))
+       rewarding-script-info-valid?))
+     (current-redeemer-present?/bounded context auxiliary-maximum)))
 )

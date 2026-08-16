@@ -23,6 +23,9 @@
 ;;;
 ;;; Set CIP143_VALUE_TOKEN_UNROLL_LIMIT to cap token-name entries separately
 ;;; from outer currency-policy entries.
+;;; CIP143_MAX_INPUTS, CIP143_MAX_REFERENCE_INPUTS, CIP143_MAX_OUTPUTS, and
+;;; CIP143_MAX_AUXILIARY_COLLECTION_SIZE configure literal UPLC cardinality
+;;; ceilings (all default to 5).
 ;;; Set CIP143_SPLIT_ASSERTIONS=1 only to diagnose the larger, independently
 ;;; rendered top-level assertions; the default retains cross-observation DAG
 ;;; sharing.
@@ -65,7 +68,7 @@
 (define solver-seconds
   (nonnegative-argument 1 60 'solver-seconds))
 (define ledger-fuel
-  (nonnegative-argument 2 160 'ledger-fuel))
+  (nonnegative-argument 2 240 'ledger-fuel))
 (define reachable-fuel
   (nonnegative-argument 3 100 'reachable-fuel))
 (define programmable-fuel
@@ -95,6 +98,16 @@
     (and value
          (or (string=? value "1")
              (string-ci=? value "true")))))
+(define frontier-only?
+  (let ((value (getenv "CIP143_FRONTIER_ONLY")))
+    (and value
+         (or (string=? value "1")
+             (string-ci=? value "true")))))
+(define acceptance-only?
+  (let ((value (getenv "CIP143_ACCEPTANCE_ONLY")))
+    (and value
+         (or (string=? value "1")
+             (string-ci=? value "true")))))
 (define fixed-asset-diagnostic?
   (let ((value (getenv "CIP143_FIXED_ASSET_DIAGNOSTIC")))
     (and value
@@ -117,6 +130,29 @@
          (or (string=? value "1")
              (string-ci=? value "true")))))
 
+(define (nonnegative-environment name default)
+  (let ((raw (getenv name)))
+    (if raw
+        (let ((parsed (string->number raw)))
+          (unless (and parsed (integer? parsed) (exact? parsed)
+                       (>= parsed 0))
+            (assertion-violation
+             'run-explicit-asset-property
+             (format "~a must be a nonnegative exact integer" name)
+             raw))
+          parsed)
+        default)))
+
+;; Literal UPLC-domain ceilings, independent of all CEK/compiler fuel knobs.
+(define maximum-inputs
+  (nonnegative-environment "CIP143_MAX_INPUTS" 5))
+(define maximum-reference-inputs
+  (nonnegative-environment "CIP143_MAX_REFERENCE_INPUTS" 5))
+(define maximum-outputs
+  (nonnegative-environment "CIP143_MAX_OUTPUTS" 5))
+(define maximum-auxiliary-collection-size
+  (nonnegative-environment "CIP143_MAX_AUXILIARY_COLLECTION_SIZE" 5))
+
 (z3-command
  (format
   "z3 -T:~a smt.phase_selection=1 smt.random_seed=9 -smt2 -in"
@@ -128,11 +164,10 @@
   (app production-program
        (data-constant (list 'B protocol-params-currency))))
 
-;; These are the only three existential variables.  ScriptContext stays wholly
-;; arbitrary at SMT level; its Ledger/WSC domain is checked by UPLC.  The finite
-;; byte guards are Ledger representation guards, not transaction-cardinality or
-;; CEK bounds.  A policy key that reaches a canonical Value is exactly 28 bytes;
-;; a token name is at most 32 bytes.
+;; These are the only three existential variables.  ScriptContext starts as an
+;; arbitrary SMT Data value; all Ledger/WSC shape and cardinality assumptions
+;; are executable UPLC predicates over it.  A policy key that reaches a
+;; canonical Value is exactly 28 bytes; a token name is at most 32 bytes.
 (define context-declaration
   (if strict-data-diagnostic?
       (symbolic-data "script_context")
@@ -181,9 +216,12 @@
 
 (define normalized-ledger
   (smt-normalize-flat-term
-   ;; This combined UPLC predicate supplies both the recursive Ledger envelope
-   ;; and the WSC/I42 inline-datum pre-state restriction.
-   (wsc-transfer-script-context-valid? context)))
+   ;; This combined UPLC predicate supplies the Ledger envelope, literal
+   ;; collection ceilings, and WSC/I42 inline-datum pre-state restriction.
+   (wsc-transfer-script-context-valid?/bounded
+    context maximum-inputs maximum-reference-inputs maximum-outputs
+    maximum-auxiliary-collection-size
+    value-unroll-limit value-token-unroll-limit)))
 (define normalized-validator
   (smt-normalize-flat-term
    (app configured-validator context)))
@@ -490,7 +528,7 @@
          (phases
           (list
            (vector "ledger" ledger-fuel '() normalized-ledger
-                   "Ledger envelope")
+                   "bounded Ledger/WSC context predicate")
            (vector "production-validator" validator-fuel
                    validator-assertions normalized-validator
                    "production validator")
@@ -518,15 +556,56 @@
               (printf "classification: INCONCLUSIVE -- ~a frontier was not decided\n"
                       description))))))))
 
+(define (run-domain-acceptance-check)
+  (printf "compiling bounded-domain non-vacuity query...\n")
+  (flush-output-port (current-output-port))
+  (let* ((compiled
+          (parameterize
+              ((evaluation:current-value-builtin-unroll-limit
+                value-unroll-limit)
+               (evaluation:current-value-token-unroll-limit
+                value-token-unroll-limit))
+            (call-with-smt-expression-sharing
+             (lambda ()
+               (compile-with-assertions-checked
+                expectation-succeeds
+                validator-fuel declarations
+                (list
+                 (assertion-returns-bool
+                  ledger-fuel #t normalized-ledger))
+                normalized-validator)))))
+         (smtlib (and compiled (staged-query-smtlib compiled 2))))
+    (unless smtlib
+      (printf "bounded-domain acceptance compile: rejected\n")
+      (exit 2))
+    (printf "bounded-domain acceptance SMT-LIB bytes: ~a\n"
+            (string-length smtlib))
+    (flush-output-port (current-output-port))
+    (let* ((run (run-z3-raw (status-only-smtlib smtlib)))
+           (status (solver-status run)))
+      (printf "bounded-domain acceptance status: ~a\n" status)
+      (case status
+        ((sat)
+         (printf "non-vacuity SMT candidate: found -- concrete CEK replay is required because the solver domain is an over-approximation\n"))
+        ((unsat)
+         (printf "non-vacuity: failed -- no bounded context reaches validator success at these fuels\n"))
+        (else
+         (printf "non-vacuity: inconclusive -- Z3 did not decide the acceptance query\n"))))))
+
 (printf "formula: exists x, policyId, tokenName.\n")
-(printf "  UPLC-ledger/WSC-structural-domain(x)\n")
+(printf "  UPLC-bounded-ledger/WSC-structural-domain(x)\n")
 (printf "  AND production-programmableLogicGlobal-withdrawal-zero(x) succeeds\n")
 (printf "  AND UPLC-production-coherent-programmable-policy(x, policyId)\n")
 (printf "  AND input-at-base + signed-mint > output-at-base\n")
 (printf "executed scripts: programmableLogicGlobal withdrawal-zero only\n")
 (printf "reachable-state treatment: WSC datum layouts and selected-policy transfer/mint coherence checked in UPLC\n")
 (printf "symbolic declarations: script_context:Data, policy_id:Bytes, token_name:Bytes\n")
-(printf "transaction collection bounds: none\n")
+(printf "transaction collection bounds: inputs <= ~a, reference inputs <= ~a, outputs <= ~a (literal UPLC checks)\n"
+        maximum-inputs maximum-reference-inputs maximum-outputs)
+(printf "auxiliary TxInfo/redeemer collection bound: <= ~a (literal UPLC checks)\n"
+        maximum-auxiliary-collection-size)
+(printf "individual Value-map bounds: policies <= ~a, token names per policy <= ~a\n"
+        value-unroll-limit value-token-unroll-limit)
 (printf "SMT ByteString element-range guards: removed (sound domain over-approximation)\n")
 (printf "SMT ByteString representation: ~a\n"
         (if exact-bytes-diagnostic?
@@ -548,6 +627,18 @@
 (when fuel-diagnostic?
   (printf "timeout-frontier diagnostic: enabled\n"))
 (flush-output-port (current-output-port))
+
+(when frontier-only?
+  (unless fuel-diagnostic?
+    (assertion-violation
+     'run-explicit-asset-property
+     "CIP143_FRONTIER_ONLY requires CIP143_FUEL_DIAGNOSTIC=1"))
+  (classify-staged-frontiers)
+  (exit 0))
+
+(when acceptance-only?
+  (run-domain-acceptance-check)
+  (exit 0))
 
 (let* ((compile-start (real-time))
        (compiled

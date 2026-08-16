@@ -62,6 +62,15 @@ symbolic `policyId` and `tokenName`. It executes only the production
 `programmableLogicGlobal` withdrawal-zero validator. No other transaction
 script is loaded or run.
 
+The default UPLC context predicate caps inputs, reference inputs, and outputs
+at five cells each. It also caps the auxiliary TxInfo/redeemer collections at
+five, and aligns individual Value-map cardinalities with the configured Value
+builtin frontiers (two policies and one token name per policy in the command
+below). These are literal, host-unrolled UPLC `at most` checks, not CEK-fuel
+aliases. Override the primary ceilings with `CIP143_MAX_INPUTS`,
+`CIP143_MAX_REFERENCE_INPUTS`, and `CIP143_MAX_OUTPUTS`, and the shared
+auxiliary ceiling with `CIP143_MAX_AUXILIARY_COLLECTION_SIZE`.
+
 The UPLC predicate mirrors production's transfer- and mint-proof walks in
 lockstep and requires coherent membership for every occurrence of the selected
 policy. This rejects contradictory reference-input sets that are structurally
@@ -69,20 +78,26 @@ well formed but cannot represent one reachable linked-list state. It then asks
 for the counterexample `inputAtBase + signedMint > outputAtBase`.
 
 The default solver query uses a guarded, sound over-approximation of the finite
-ByteString observations. On Z3 4.13.3 it returns `unsat` in about 22 seconds at
-validator/ledger/property fuel `100/160/100` and Value frontier `2 x 1`:
+ByteString observations. On Z3 4.13.3 it returns `unsat` in about 24 seconds at
+validator/ledger/property fuel `100/240/100` and Value frontier `2 x 1`:
 
 ```sh
 CIP143_VALUE_TOKEN_UNROLL_LIMIT=1 \
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 chez --script cip-143-prop/run-explicit-asset-property.ss \
-  100 60 160 100 80 100 2
+  100 60 240 100 80 100 2
 ```
 
-This is a bounded UNSAT result. `CIP143_FUEL_DIAGNOSTIC=1` finds a satisfiable
-Ledger-check timeout frontier because transaction collections have no explicit
-cardinality bound. See `SMT-SIZE-AUDIT.md` for the exact obligation, abstraction
-argument, sizes, timings, and coverage limitation.
+`CIP143_ACCEPTANCE_ONLY=1` finds an SMT non-vacuity candidate. Concrete CEK
+replay also confirms the domain is nonempty after repairing the upstream test
+fixture's deliberately empty, non-Ledger output Value with an Ada-only Value;
+the bounded UPLC domain returns true and the production script still succeeds.
+`CIP143_FUEL_DIAGNOSTIC=1` now proves the Ledger/WSC context-check frontier
+`unsat`, but the production-validator frontier remains `sat` at validator fuel
+100. The property result is therefore still bounded/incomplete, now because of
+production execution coverage rather than unbounded transaction collections.
+See `SMT-SIZE-AUDIT.md` for the exact obligation, assumptions, abstraction
+argument, sizes, timings, and remaining coverage limitation.
 
 ## One-Data, UPLC-owned domain experiment
 
