@@ -22,7 +22,8 @@
           smt-normalize-flat-assertion smt-normalize-query
           smt-normalize-flat-query
           symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-          symbolic-data symbolic-bounded-bytes symbolic-bounded-data
+          symbolic-data symbolic-arbitrary-data
+          symbolic-bounded-bytes symbolic-bounded-data
           symbolic-bounded-data-list symbolic-data-composed
           symbolic-value symbolic-constructor-tag
           symbolic-declaration? symbolic-declaration-name
@@ -59,6 +60,8 @@
           compile-assertions-satisfiable-checked
           compile-assertion-queries-checked compile-uplc-query-checked
           compile-uplc-query-queries-checked
+          current-value-builtin-unroll-limit
+          current-value-token-unroll-limit
           smt-compile smt-compile-succeeds smt-compile-bool-true
           smt-compile-bool-equal smt-compile-int-equal smt-compile-error
           smt-compile-flat smt-compile-flat-succeeds

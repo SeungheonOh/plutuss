@@ -1161,6 +1161,11 @@
           (eq? (sym-constant-tag (vector-ref value 1)) 'data)
           (composed-data-expression-safe?
            declarations name (vector-ref (vector-ref value 1) 1) 'data)))
+        ((eq? sort 'arbitrary-data)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+              (equal? (vector-ref (vector-ref value 1) 1)
+                      (smt-sym name))))
         (else
          (case sort
          ((int)

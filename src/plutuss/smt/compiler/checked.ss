@@ -16,6 +16,7 @@
    compile-uplc-query-checked compile-uplc-query-queries-checked
    compile-uplc-query-unresolved-diagnostic
    compile-uplc-query-unresolved-queries-diagnostic
+   compile-unresolved-with-assertions-diagnostic
    compile-asserted-term-checked compile-asserted-term-queries-checked
    compile-result-program-checked compile-result-satisfies-checked
    compile-result-program-with-assertions-checked
@@ -226,8 +227,8 @@
              (asserted-term-assertions (uplc-query-source query))
              (uplc-query-target query))))))
 
-  ;; These two entry points are intentionally not re-exported by the public
-  ;; `(plutuss smt compiler)` facade.  Their SAT result means a conservative
+  ;; These diagnostic entry points are intentionally not re-exported by the
+  ;; public `(plutuss smt compiler)` facade. Their SAT result means a conservative
   ;; symbolic frontier, not a CEK evaluation result.  The refinement backend
   ;; uses them only to force an `inconclusive` status.
   (define (compile-uplc-query-unresolved-diagnostic fuel declarations query)
@@ -245,6 +246,23 @@
               fuel declarations
               (asserted-term-assertions (uplc-query-source query))
               (uplc-query-target query)))))))
+
+  ;; Internal diagnostic companion to `compile-with-assertions-checked`.
+  ;; SAT means that the target evaluation can reach a compiler timeout after
+  ;; all supplied assertions have completed successfully.  It is deliberately
+  ;; named and exported only by this low-level checked module: callers must not
+  ;; interpret SAT as a CEK result or as a property counterexample.
+  (define (compile-unresolved-with-assertions-diagnostic
+           fuel declarations assertions term)
+    (attempt
+     (lambda ()
+       (and
+        (exact-nonnegative-integer? fuel)
+        (input-with-assertions-accepted? declarations assertions term)
+        (seal-output
+         declarations
+         (script-for-unresolved-with-assertions
+          fuel declarations assertions term))))))
 
   (define (compile-uplc-query-unresolved-queries-diagnostic
            fuel declarations query)

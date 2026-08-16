@@ -121,10 +121,11 @@ See [docs/SMT_COMPILER.md](docs/SMT_COMPILER.md) for the complete API,
 architecture, Flat-versus-text constant boundary, supported builtins,
 optimizations, examples, and porting guide.
 
-The compiler also recognizes Plutarch-style UPLC fixpoints and emits native
-SMT recursive definitions automatically. Run
-[`example-smt-native-recursion.ss`](example-smt-native-recursion.ss) for a
-fully UPLC example with both `sorted` and `length` over one symbolic list.
+Recursive UPLC is evaluated with the same explicit fuel as the rest of the
+symbolic CEK machine. Fixpoint combinators are therefore unrolled into guarded
+SMT expressions; the compiler does not emit UPLC lambdas as native SMT
+recursive functions. A satisfiable model is a concrete path within that
+frontier, while an unsatisfiable result covers only the selected fuel.
 
 ## Legacy symbolic compiler
 

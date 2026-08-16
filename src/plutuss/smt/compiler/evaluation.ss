@@ -11,6 +11,8 @@
    symbolic-evaluate symbolic-evaluate-list symbolic-apply symbolic-force
    symbolic-apply-list symbolic-apply-value-list symbolic-case
    symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin
+   current-value-builtin-unroll-limit
+   current-value-token-unroll-limit
    automatic-evaluation? automatic-evaluation-outcomes
    automatic-evaluation-definitions automatic-evaluation-native?
    make-automatic-evaluation
@@ -1476,7 +1478,7 @@
                       (rest (cdr expected)))
                   (if (null? rest)
                       (symbolic-evaluate-saturated-builtin
-                       (vector-ref function 1) arguments)
+                       (vector-ref function 1) arguments next)
                       (successful-outcomes
                        (sym-value-builtin
                         (vector-ref function 1) arguments rest)))))))
@@ -1532,7 +1534,7 @@
                 (let ((rest (cdr expected)))
                   (if (null? rest)
                       (symbolic-evaluate-saturated-builtin
-                       (vector-ref value 1) (vector-ref value 2))
+                       (vector-ref value 1) (vector-ref value 2) next)
                       (successful-outcomes
                        (sym-value-builtin
                         (vector-ref value 1) (vector-ref value 2) rest)))))))
@@ -2042,9 +2044,13 @@
 
   ;;; ---- Saturated builtin boundary --------------------------------------
 
-  (define (symbolic-evaluate-saturated-builtin builtin arguments)
-    (or (evaluate-static-builtin builtin arguments)
-        (symbolic-evaluate-builtin builtin arguments)))
+  (define symbolic-evaluate-saturated-builtin
+    (case-lambda
+      ((builtin arguments)
+       (symbolic-evaluate-saturated-builtin builtin arguments 32))
+      ((builtin arguments fuel)
+       (or (evaluate-static-builtin builtin arguments)
+           (symbolic-evaluate-builtin builtin arguments fuel)))))
 
   ;; The full symbolic dispatcher follows below.  Keeping the boundary above
   ;; separate makes it testable that every supported ground call uses CEK.
@@ -2825,47 +2831,106 @@
               (outcome-error (smt-not defined))))))))
      (else #f)))
 
-  (define (symbolic-list-array-builtins name arguments)
+  ;; `dropList` is an atomic UPLC builtin, but its symbolic argument can be an
+  ;; inductive SMT list.  Expanding it here keeps UPLC compilation free of an
+  ;; emitted recursive helper.  Crossing the finite structural frontier is a
+  ;; timeout outcome, never a fabricated successful value.
+  (define (bounded-list-drop nil-constructor tail-selector count values fuel)
+    ;; Keep COUNT fixed and advance an integer offset.  This is equivalent to
+    ;; repeatedly testing `(count - offset) <= 0`, but avoids materializing a
+    ;; linear chain of symbolic subtraction bindings in the rendered query.
+    (let loop ((offset 0) (current values) (remaining fuel))
+      (let ((stop
+             (smt-smart-or
+              (smt-le count (smt-int offset))
+              (smt-is-ctor nil-constructor current))))
+        (cond
+         ((smt-true? stop) (vector smt-true current))
+         ((= remaining 0) (vector stop current))
+         (else
+          (let ((rest
+                 (loop (+ offset 1)
+                       (smt-app tail-selector (list current))
+                       (- remaining 1))))
+            (vector
+             (smt-smart-or stop (vector-ref rest 0))
+             (smt-smart-ite stop current (vector-ref rest 1)))))))))
+
+  ;; Result is (guard completed value), or #f for a statically impossible
+  ;; projection.
+  (define (bounded-drop-result projected nil-constructor tail-selector fuel)
+    (let ((guard (projection-guard projected)))
+      (and
+       (not (smt-false? guard))
+       (let* ((arguments (projection-value projected))
+              (dropped
+               (bounded-list-drop
+                nil-constructor tail-selector
+                (car arguments) (cdr arguments) fuel)))
+         (vector guard (vector-ref dropped 0) (vector-ref dropped 1))))))
+
+  (define (bounded-drop-outcomes result make-value)
+    (if (not result)
+        '()
+        (let ((guard (vector-ref result 0))
+              (completed (vector-ref result 1))
+              (value (vector-ref result 2)))
+          (list
+           (outcome-ok (smt-smart-and guard completed)
+                       (make-value value))
+           (outcome-timeout
+            (smt-smart-and guard (smt-smart-not completed)))))))
+
+  (define (symbolic-list-array-builtins name arguments fuel)
     (cond
      ((and (string=? name "dropList") (= (length arguments) 2))
-      (let* ((values (car arguments)) (count (cadr arguments))
-             (constant-list
+      (let* ((unroll-fuel (if (integer? fuel) (min fuel 64) 32))
+             (values (car arguments)) (count (cadr arguments))
+             (constant-projection
               (projection-map2
-               (lambda (count values)
-                 (smt-app "vlist_drop" (list count values)))
+               cons
                (project-integer count) (project-constant-list values)))
-             (data-list
+             (data-projection
               (projection-map2
-               (lambda (count values)
-                 (smt-app "dlist_drop" (list count values)))
+               cons
                (project-integer count) (project-data-list values)))
-             (pair-data-list
+             (pair-data-projection
               (projection-map2
-               (lambda (count values)
-                 (smt-app "dplist_drop" (list count values)))
+               cons
                (project-integer count)
-               (project-pair-data-list values))))
-        (list
-         (outcome-ok
-          (projection-guard constant-list)
-          (sym-value-constant
-           (sym-constant-list (projection-value constant-list)
-                              length-unknown)))
-         (outcome-ok
-          (projection-guard data-list)
-          (sym-value-constant
-           (sym-constant-data-list (projection-value data-list))))
-         (outcome-ok
-          (projection-guard pair-data-list)
-          (sym-value-constant
-           (sym-constant-pair-data-list
-            (projection-value pair-data-list))))
-         (outcome-error
-          (smt-not
-           (smt-or
-            (projection-guard constant-list)
-            (smt-or (projection-guard data-list)
-                    (projection-guard pair-data-list))))))))
+               (project-pair-data-list values)))
+             (constant-result
+              (bounded-drop-result
+               constant-projection "VNil" "vtail" unroll-fuel))
+             (data-result
+              (bounded-drop-result
+               data-projection "DNil" "dtail" unroll-fuel))
+             (pair-data-result
+              (bounded-drop-result
+               pair-data-projection "DPNil" "dpTail" unroll-fuel)))
+        (append
+         (bounded-drop-outcomes
+          constant-result
+          (lambda (expression)
+            (sym-value-constant
+             (sym-constant-list expression length-unknown))))
+         (bounded-drop-outcomes
+          data-result
+          (lambda (expression)
+            (sym-value-constant (sym-constant-data-list expression))))
+         (bounded-drop-outcomes
+          pair-data-result
+          (lambda (expression)
+            (sym-value-constant
+             (sym-constant-pair-data-list expression))))
+         (list
+          (outcome-error
+           (smt-smart-not
+            (smt-smart-or
+             (projection-guard constant-projection)
+             (smt-smart-or
+              (projection-guard data-projection)
+              (projection-guard pair-data-projection)))))))))
      ((and (string=? name "indexArray") (= (length arguments) 2))
       (let* ((index (car arguments)) (array (cadr arguments))
              (projected
@@ -2900,23 +2965,748 @@
        (project-constant-list (car arguments)) sym-constant-array))
      (else #f)))
 
-  ;; CIP-153 Value is kept as its canonical Data map in the symbolic IR.  The
-  ;; fixed prelude implements the same sorted-map operations and signed-128
-  ;; quantity checks as the executable builtin layer.
-  (define (symbolic-value-builtins name arguments)
+  ;; CIP-153 Value is kept as its canonical Data map in the symbolic IR.
+  ;;
+  ;; Do not delegate symbolic Value operations to recursive SMT helpers.  Z3
+  ;; otherwise has to discover the same list frontier independently for every
+  ;; recursive helper in a query.  These routines construct a finite decision
+  ;; DAG instead.  A result always carries a `completed` expression: reaching
+  ;; a non-empty list after the selected compiler frontier becomes an explicit
+  ;; UPLC timeout outcome, never a fabricated builtin result or error.
+
+  (define value-min-quantity
+    (smt-int -170141183460469231731687303715884105728))
+  (define value-max-quantity
+    (smt-int 170141183460469231731687303715884105727))
+  (define value-empty-pairs (smt-app "DPNil" '()))
+  (define value-empty-bytes (smt-seq-empty "Bytes"))
+
+  (define current-value-builtin-unroll-limit
+    (make-parameter
+     20
+     (lambda (limit)
+       (unless (and (integer? limit) (exact? limit) (>= limit 0))
+         (assertion-violation
+          'current-value-builtin-unroll-limit
+          "Value builtin unroll limit must be a nonnegative exact integer"
+          limit))
+       limit)))
+
+  ;; Inner token-name maps and outer policy maps have different realistic
+  ;; widths. Keep a separate cap so a query can cover Ada + one policy while
+  ;; specializing each policy to one token name. The default preserves the
+  ;; historical single-frontier behavior.
+  (define current-value-token-unroll-limit
+    (make-parameter
+     20
+     (lambda (limit)
+       (unless (and (integer? limit) (exact? limit) (>= limit 0))
+         (assertion-violation
+          'current-value-token-unroll-limit
+          "Value token-map unroll limit must be a nonnegative exact integer"
+          limit))
+       limit)))
+
+  (define (value-smart-all expressions)
+    (fold-left smt-smart-and smt-true expressions))
+  (define (value-smart-any expressions)
+    (fold-left smt-smart-or smt-false expressions))
+  (define (value-pairs-empty? entries)
+    (smt-is-ctor "DPNil" entries))
+  (define (value-pair-key entries)
+    (smt-app "dpKey" (list entries)))
+  (define (value-pair-value entries)
+    (smt-app "dpValue" (list entries)))
+  (define (value-pair-tail entries)
+    (smt-app "dpTail" (list entries)))
+  (define (value-data-bytes datum)
+    (smt-app "dataBytes" (list datum)))
+  (define (value-data-integer datum)
+    (smt-app "dataInt" (list datum)))
+  (define (value-data-map datum)
+    (smt-app "dataMapEntries" (list datum)))
+  (define (value-data-map-expression entries)
+    (smt-app "DMap" (list entries)))
+  (define (value-bytes-data-expression bytes)
+    (smt-app "DB" (list bytes)))
+  (define (value-integer-data-expression integer)
+    (smt-app "DI" (list integer)))
+  (define (value-pair-cons key datum tail)
+    (smt-app "DPCons" (list key datum tail)))
+
+  ;; Key traversal itself is unrolled here.  Keep byte ordering factored
+  ;; through the shared byte comparator so one 32-byte lexicographic formula
+  ;; is not copied into every unrolled map step.  This helper is independent of
+  ;; the Value list recursion eliminated below.
+  (define (value-bytes-lt left right)
+    (smt-app "bytes_lt" (list left right)))
+
+  (define (value-quantity-valid quantity)
+    (value-smart-all
+     (list (smt-ne quantity (smt-int 0))
+           (smt-ge quantity value-min-quantity)
+           (smt-le quantity value-max-quantity))))
+  (define (value-sum-valid quantity)
+    (value-smart-all
+     (list (smt-ge quantity value-min-quantity)
+           (smt-le quantity value-max-quantity))))
+
+  ;; Bounded predicate: #(completed value).
+  (define (value-bounded-predicate completed value)
+    (vector completed value))
+  (define (value-bounded-predicate-completed result) (vector-ref result 0))
+  (define (value-bounded-predicate-value result) (vector-ref result 1))
+
+  ;; Bounded lookup: #(completed found value).  `found` is used by the outer
+  ;; currency-map scan; token lookup exposes only its integer result.
+  (define (value-bounded-lookup completed found value)
+    (vector completed found value))
+  (define (value-bounded-lookup-completed result) (vector-ref result 0))
+  (define (value-bounded-lookup-found result) (vector-ref result 1))
+  (define (value-bounded-lookup-value result) (vector-ref result 2))
+
+  ;; Bounded transform: #(completed defined value).  `defined` distinguishes
+  ;; a real builtin failure (for example signed-128 addition overflow) from a
+  ;; frontier timeout.
+  (define (value-bounded-transform completed defined value)
+    (vector completed defined value))
+  (define (value-bounded-transform-completed result) (vector-ref result 0))
+  (define (value-bounded-transform-defined result) (vector-ref result 1))
+  (define (value-bounded-transform-value result) (vector-ref result 2))
+
+  (define (value-structural-fuel fuel)
+    ;; Public compilation supplies an exact integer.  A generated recursive
+    ;; UPLC body may carry symbolic native fuel; retain the old conservative
+    ;; fallback for that private case, while still emitting no recursive Value
+    ;; helper. The public parameter above is the explicit, tunable cap.
+    (min
+     (current-value-builtin-unroll-limit)
+     (if (and (integer? fuel) (exact? fuel) (>= fuel 0)) fuel 32)))
+
+  (define (value-token-structural-fuel outer-fuel)
+    (min outer-fuel (current-value-token-unroll-limit)))
+
+  (define (bounded-value-token-map-valid entries fuel)
+    (let loop ((current entries)
+               (previous value-empty-bytes)
+               (has-previous? #f)
+               (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((key-data (value-pair-key current))
+                   (quantity-data (value-pair-value current))
+                   (key (value-data-bytes key-data))
+                   (quantity (value-data-integer quantity-data))
+                   (local-valid
+                    (value-smart-all
+                     (list
+                      (smt-is-ctor "DB" key-data)
+                      (smt-le (smt-seq-length key) (smt-int 32))
+                      (smt-is-ctor "DI" quantity-data)
+                      (value-quantity-valid quantity)
+                      (if has-previous?
+                          (value-bytes-lt previous key)
+                          smt-true))))
+                   (rest
+                    (loop (value-pair-tail current) key #t (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-valid (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? (smt-smart-not local-valid) rest-completed))
+               (smt-smart-or
+                empty? (smt-smart-and local-valid rest-valid))))))))
+
+  (define (bounded-value-outer-map-valid entries fuel)
+    (let loop ((current entries)
+               (previous value-empty-bytes)
+               (has-previous? #f)
+               (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((key-data (value-pair-key current))
+                   (token-map-data (value-pair-value current))
+                   (key (value-data-bytes key-data))
+                   (token-entries (value-data-map token-map-data))
+                   (local-valid
+                    (value-smart-all
+                     (list
+                      (smt-is-ctor "DB" key-data)
+                      (smt-le (smt-seq-length key) (smt-int 32))
+                      (smt-is-ctor "DMap" token-map-data)
+                      (smt-smart-not (value-pairs-empty? token-entries))
+                      (if has-previous?
+                          (value-bytes-lt previous key)
+                          smt-true))))
+                   (tokens
+                    (bounded-value-token-map-valid
+                     token-entries (value-token-structural-fuel fuel)))
+                   (rest
+                    (loop (value-pair-tail current) key #t (- remaining 1)))
+                   (tokens-completed
+                    (value-bounded-predicate-completed tokens))
+                   (tokens-valid (value-bounded-predicate-value tokens))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-valid (value-bounded-predicate-value rest))
+                   (entry-completed
+                    (smt-smart-or
+                     (smt-smart-not local-valid)
+                     (smt-smart-and
+                      tokens-completed
+                      (smt-smart-or
+                       (smt-smart-not tokens-valid) rest-completed))))
+                   (entry-valid
+                    (value-smart-all
+                     (list local-valid tokens-valid rest-valid))))
+              (value-bounded-predicate
+               (smt-smart-or empty? entry-completed)
+               (smt-smart-or empty? entry-valid)))))))
+
+  (define (bounded-value-data-valid datum fuel)
+    (let* ((map? (smt-is-ctor "DMap" datum))
+           (outer
+            (bounded-value-outer-map-valid (value-data-map datum) fuel)))
+      (value-bounded-predicate
+       (smt-smart-or
+        (smt-smart-not map?)
+        (value-bounded-predicate-completed outer))
+       (smt-smart-and map? (value-bounded-predicate-value outer)))))
+
+  (define (bounded-value-token-lookup entries token fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-lookup empty? smt-false (smt-int 0))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq key token))
+                   (before? (value-bytes-lt token key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed (value-bounded-lookup-completed rest))
+                   (rest-found (value-bounded-lookup-found rest))
+                   (rest-value (value-bounded-lookup-value rest)))
+              (value-bounded-lookup
+               (value-smart-any (list empty? equal? before? rest-completed))
+               (smt-smart-and
+                (smt-smart-not empty?)
+                (smt-smart-or
+                 equal?
+                 (smt-smart-and
+                  (smt-smart-not before?) rest-found)))
+               (smt-smart-ite
+                empty? (smt-int 0)
+                (smt-smart-ite
+                 equal?
+                 (value-data-integer (value-pair-value current))
+                 (smt-smart-ite before? (smt-int 0) rest-value)))))))))
+
+  (define (bounded-value-currency-lookup entries currency fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-lookup empty? smt-false value-empty-pairs)
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq key currency))
+                   (before? (value-bytes-lt currency key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed (value-bounded-lookup-completed rest))
+                   (rest-found (value-bounded-lookup-found rest))
+                   (rest-value (value-bounded-lookup-value rest)))
+              (value-bounded-lookup
+               (value-smart-any (list empty? equal? before? rest-completed))
+               (smt-smart-and
+                (smt-smart-not empty?)
+                (smt-smart-or
+                 equal?
+                 (smt-smart-and
+                  (smt-smart-not before?) rest-found)))
+               (smt-smart-ite
+                empty? value-empty-pairs
+                (smt-smart-ite
+                 equal?
+                 (value-data-map (value-pair-value current))
+                 (smt-smart-ite before? value-empty-pairs rest-value)))))))))
+
+  (define (bounded-value-lookup entries currency token fuel)
+    (let* ((currency-result
+            (bounded-value-currency-lookup entries currency fuel))
+           (found? (value-bounded-lookup-found currency-result))
+           (token-result
+            (bounded-value-token-lookup
+             (value-bounded-lookup-value currency-result) token
+             (value-token-structural-fuel fuel))))
+      (value-bounded-lookup
+       (smt-smart-and
+        (value-bounded-lookup-completed currency-result)
+        (smt-smart-or
+         (smt-smart-not found?)
+         (value-bounded-lookup-completed token-result)))
+       (smt-smart-and found? (value-bounded-lookup-found token-result))
+       (smt-smart-ite
+        found? (value-bounded-lookup-value token-result) (smt-int 0)))))
+
+  (define (bounded-value-token-union left right fuel)
+    (let loop ((left-current left)
+               (right-current right)
+               (remaining fuel))
+      (let ((left-empty? (value-pairs-empty? left-current))
+            (right-empty? (value-pairs-empty? right-current)))
+        (if (= remaining 0)
+            (value-bounded-transform
+             (smt-smart-or left-empty? right-empty?) smt-true
+             (smt-smart-ite left-empty? right-current left-current))
+            (let* ((left-key-data (value-pair-key left-current))
+                   (right-key-data (value-pair-key right-current))
+                   (left-key (value-data-bytes left-key-data))
+                   (right-key (value-data-bytes right-key-data))
+                   (equal? (smt-eq left-key right-key))
+                   (left-before? (value-bytes-lt left-key right-key))
+                   (quantity
+                    (smt-int-add
+                     (value-data-integer (value-pair-value left-current))
+                     (value-data-integer (value-pair-value right-current))))
+                   (local-defined
+                    (smt-smart-or
+                     (smt-smart-not equal?) (value-sum-valid quantity)))
+                   (next-left
+                    (smt-smart-ite
+                     equal? (value-pair-tail left-current)
+                     (smt-smart-ite
+                      left-before? (value-pair-tail left-current)
+                      left-current)))
+                   (next-right
+                    (smt-smart-ite
+                     equal? (value-pair-tail right-current)
+                     (smt-smart-ite
+                      left-before? right-current
+                      (value-pair-tail right-current))))
+                   (rest (loop next-left next-right (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-defined (value-bounded-transform-defined rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (equal-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     rest-value
+                     (value-pair-cons
+                      left-key-data
+                      (value-integer-data-expression quantity)
+                      rest-value)))
+                   (step-value
+                    (smt-smart-ite
+                     equal? equal-value
+                     (smt-smart-ite
+                      left-before?
+                      (value-pair-cons
+                       left-key-data (value-pair-value left-current)
+                       rest-value)
+                      (value-pair-cons
+                       right-key-data (value-pair-value right-current)
+                       rest-value))))
+                   (base? (smt-smart-or left-empty? right-empty?)))
+              (value-bounded-transform
+               (value-smart-any
+                (list base? (smt-smart-not local-defined) rest-completed))
+               (smt-smart-or
+                base? (smt-smart-and local-defined rest-defined))
+               (smt-smart-ite
+                left-empty? right-current
+                (smt-smart-ite right-empty? left-current step-value))))))))
+
+  (define (bounded-value-outer-union left right fuel)
+    (let loop ((left-current left)
+               (right-current right)
+               (remaining fuel))
+      (let ((left-empty? (value-pairs-empty? left-current))
+            (right-empty? (value-pairs-empty? right-current)))
+        (if (= remaining 0)
+            (value-bounded-transform
+             (smt-smart-or left-empty? right-empty?) smt-true
+             (smt-smart-ite left-empty? right-current left-current))
+            (let* ((left-key-data (value-pair-key left-current))
+                   (right-key-data (value-pair-key right-current))
+                   (left-key (value-data-bytes left-key-data))
+                   (right-key (value-data-bytes right-key-data))
+                   (equal? (smt-eq left-key right-key))
+                   (left-before? (value-bytes-lt left-key right-key))
+                   (inner
+                    (bounded-value-token-union
+                     (value-data-map (value-pair-value left-current))
+                     (value-data-map (value-pair-value right-current))
+                     (value-token-structural-fuel fuel)))
+                   (inner-completed
+                    (value-bounded-transform-completed inner))
+                   (inner-defined (value-bounded-transform-defined inner))
+                   (inner-value (value-bounded-transform-value inner))
+                   (next-left
+                    (smt-smart-ite
+                     equal? (value-pair-tail left-current)
+                     (smt-smart-ite
+                      left-before? (value-pair-tail left-current)
+                      left-current)))
+                   (next-right
+                    (smt-smart-ite
+                     equal? (value-pair-tail right-current)
+                     (smt-smart-ite
+                      left-before? right-current
+                      (value-pair-tail right-current))))
+                   (rest (loop next-left next-right (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-defined (value-bounded-transform-defined rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (local-failed
+                    (smt-smart-and
+                     equal?
+                     (smt-smart-and
+                      inner-completed (smt-smart-not inner-defined))))
+                   (local-ready
+                    (smt-smart-or
+                     (smt-smart-not equal?)
+                     (smt-smart-and inner-completed inner-defined)))
+                   (equal-value
+                    (smt-smart-ite
+                     (value-pairs-empty? inner-value)
+                     rest-value
+                     (value-pair-cons
+                      left-key-data (value-data-map-expression inner-value)
+                      rest-value)))
+                   (step-value
+                    (smt-smart-ite
+                     equal? equal-value
+                     (smt-smart-ite
+                      left-before?
+                      (value-pair-cons
+                       left-key-data (value-pair-value left-current)
+                       rest-value)
+                      (value-pair-cons
+                       right-key-data (value-pair-value right-current)
+                       rest-value))))
+                   (base? (smt-smart-or left-empty? right-empty?)))
+              (value-bounded-transform
+               (value-smart-any
+                (list base? local-failed
+                      (smt-smart-and local-ready rest-completed)))
+               (smt-smart-or
+                base? (smt-smart-and local-ready rest-defined))
+               (smt-smart-ite
+                left-empty? right-current
+                (smt-smart-ite right-empty? left-current step-value))))))))
+
+  (define (bounded-value-token-nonnegative entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((local
+                    (smt-ge
+                     (value-data-integer (value-pair-value current))
+                     (smt-int 0)))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? (smt-smart-not local) rest-completed))
+               (smt-smart-or
+                empty? (smt-smart-and local rest-value))))))))
+
+  (define (bounded-value-outer-nonnegative entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((inner
+                    (bounded-value-token-nonnegative
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (inner-completed
+                    (value-bounded-predicate-completed inner))
+                   (inner-value (value-bounded-predicate-value inner))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest))
+                   (inner-failed
+                    (smt-smart-and
+                     inner-completed (smt-smart-not inner-value)))
+                   (inner-ready
+                    (smt-smart-and inner-completed inner-value)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? inner-failed
+                      (smt-smart-and inner-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and inner-value rest-value))))))))
+
+  (define (bounded-value-token-contains source target fuel)
+    (let loop ((current target) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((token
+                    (value-data-bytes (value-pair-key current)))
+                   (source-quantity
+                    (bounded-value-token-lookup source token fuel))
+                   (comparison
+                    (smt-ge
+                     (value-bounded-lookup-value source-quantity)
+                     (value-data-integer (value-pair-value current))))
+                   (local-completed
+                    (value-bounded-lookup-completed source-quantity))
+                   (local-failed
+                    (smt-smart-and
+                     local-completed (smt-smart-not comparison)))
+                   (local-ready
+                    (smt-smart-and local-completed comparison))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? local-failed
+                      (smt-smart-and local-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and comparison rest-value))))))))
+
+  (define (bounded-value-outer-contains source target fuel)
+    (let loop ((current target) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((currency
+                    (value-data-bytes (value-pair-key current)))
+                   (source-currency
+                    (bounded-value-currency-lookup source currency fuel))
+                   (source-tokens
+                    (smt-smart-ite
+                     (value-bounded-lookup-found source-currency)
+                     (value-bounded-lookup-value source-currency)
+                     value-empty-pairs))
+                   (tokens
+                    (bounded-value-token-contains
+                     source-tokens
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (entry-completed
+                    (smt-smart-and
+                     (value-bounded-lookup-completed source-currency)
+                     (value-bounded-predicate-completed tokens)))
+                   (entry-value (value-bounded-predicate-value tokens))
+                   (entry-failed
+                    (smt-smart-and
+                     entry-completed (smt-smart-not entry-value)))
+                   (entry-ready
+                    (smt-smart-and entry-completed entry-value))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? entry-failed
+                      (smt-smart-and entry-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and entry-value rest-value))))))))
+
+  (define (bounded-value-token-put token quantity entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-transform empty? smt-true
+                                     (smt-smart-ite
+                                      (smt-eq quantity (smt-int 0))
+                                      value-empty-pairs
+                                      (value-pair-cons
+                                       (value-bytes-data-expression token)
+                                       (value-integer-data-expression quantity)
+                                       value-empty-pairs)))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq token key))
+                   (before? (value-bytes-lt token key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (new-entry
+                    (value-pair-cons
+                     (value-bytes-data-expression token)
+                     (value-integer-data-expression quantity)
+                     value-empty-pairs))
+                   (empty-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     value-empty-pairs new-entry))
+                   (equal-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     (value-pair-tail current)
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity)
+                      (value-pair-tail current))))
+                   (before-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     current
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity) current)))
+                   (after-value
+                    (value-pair-cons
+                     (value-pair-key current) (value-pair-value current)
+                     rest-value)))
+              (value-bounded-transform
+               (value-smart-any
+                (list empty? equal? before? rest-completed))
+               smt-true
+               (smt-smart-ite
+                empty? empty-value
+                (smt-smart-ite
+                 equal? equal-value
+                 (smt-smart-ite before? before-value after-value)))))))))
+
+  (define (bounded-value-outer-put currency token quantity entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (let ((new-entry
+                   (value-pair-cons
+                    (value-bytes-data-expression currency)
+                    (value-data-map-expression
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity)
+                      value-empty-pairs))
+                    value-empty-pairs)))
+              (value-bounded-transform
+               empty? smt-true
+               (smt-smart-ite
+                (smt-eq quantity (smt-int 0)) value-empty-pairs new-entry)))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq currency key))
+                   (before? (value-bytes-lt currency key))
+                   (inner
+                    (bounded-value-token-put
+                     token quantity
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (inner-completed
+                    (value-bounded-transform-completed inner))
+                   (inner-value (value-bounded-transform-value inner))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (new-entry
+                    (value-pair-cons
+                     (value-bytes-data-expression currency)
+                     (value-data-map-expression
+                      (value-pair-cons
+                       (value-bytes-data-expression token)
+                       (value-integer-data-expression quantity)
+                       value-empty-pairs))
+                     value-empty-pairs))
+                   (empty-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     value-empty-pairs new-entry))
+                   (equal-value
+                    (smt-smart-ite
+                     (value-pairs-empty? inner-value)
+                     (value-pair-tail current)
+                     (value-pair-cons
+                      (value-bytes-data-expression currency)
+                      (value-data-map-expression inner-value)
+                      (value-pair-tail current))))
+                   (before-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     current
+                     (value-pair-cons
+                      (value-bytes-data-expression currency)
+                      (value-data-map-expression
+                       (value-pair-cons
+                        (value-bytes-data-expression token)
+                        (value-integer-data-expression quantity)
+                        value-empty-pairs))
+                      current)))
+                   (after-value
+                    (value-pair-cons
+                     (value-pair-key current) (value-pair-value current)
+                     rest-value))
+                   (equal-completed
+                    (smt-smart-and equal? inner-completed))
+                   (after-completed
+                    (smt-smart-and
+                     (smt-smart-and
+                      (smt-smart-not equal?) (smt-smart-not before?))
+                     rest-completed)))
+              (value-bounded-transform
+               (value-smart-any
+                (list empty? before? equal-completed after-completed))
+               smt-true
+               (smt-smart-ite
+                empty? empty-value
+                (smt-smart-ite
+                 equal? equal-value
+                 (smt-smart-ite before? before-value after-value)))))))))
+
+  (define (value-transform-outcomes guard result make-value)
+    (let ((completed (value-bounded-transform-completed result))
+          (defined (value-bounded-transform-defined result))
+          (value (value-bounded-transform-value result)))
+      (list
+       (outcome-ok
+        (value-smart-all (list guard completed defined))
+        (make-value value))
+       (outcome-error
+        (smt-smart-or
+         (smt-smart-not guard)
+         (value-smart-all
+          (list guard completed (smt-smart-not defined)))))
+       (outcome-timeout
+        (smt-smart-and guard (smt-smart-not completed))))))
+
+  (define (symbolic-value-builtins name arguments fuel)
+    (let ((unroll-fuel (value-structural-fuel fuel)))
     (cond
      ((and (string=? name "unValueData") (= (length arguments) 1))
       (let* ((data (project-data (car arguments)))
              (expression (projection-value data))
-             (valid
-              (smt-and
-               (projection-guard data)
-               (smt-app "value_data_valid" (list expression)))))
+             (checked (bounded-value-data-valid expression unroll-fuel))
+             (typed (projection-guard data))
+             (completed (value-bounded-predicate-completed checked))
+             (valid (value-bounded-predicate-value checked)))
         (list
          (outcome-ok
-          valid
+          (value-smart-all (list typed completed valid))
           (sym-value-constant (sym-constant-value expression)))
-         (outcome-error (smt-not valid)))))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (value-smart-all
+            (list typed completed (smt-smart-not valid)))))
+         (outcome-timeout
+          (smt-smart-and typed (smt-smart-not completed))))))
      ((and (string=? name "valueData") (= (length arguments) 1))
       (checked-constant
        (project-value (car arguments)) sym-constant-data))
@@ -2932,65 +3722,95 @@
               (smt-all
                (list (projection-guard value)
                      (projection-guard token)
-                     (projection-guard currency)))))
+                     (projection-guard currency))))
+             (lookup
+              (bounded-value-lookup
+               (value-data-map value-expression)
+               currency-expression token-expression unroll-fuel))
+             (completed (value-bounded-lookup-completed lookup)))
         (list
          (outcome-ok
-          defined
+          (smt-smart-and defined completed)
           (sym-value-constant
            (sym-constant-integer
-            (smt-app
-             "value_outer_lookup"
-             (list
-              (smt-app "dataMapEntries" (list value-expression))
-              currency-expression token-expression)))))
-         (outcome-error (smt-not defined)))))
+            (value-bounded-lookup-value lookup))))
+         (outcome-error (smt-smart-not defined))
+         (outcome-timeout
+          (smt-smart-and defined (smt-smart-not completed))))))
      ((and (string=? name "unionValue") (= (length arguments) 2))
       (let* ((right (project-value (car arguments)))
              (left (project-value (cadr arguments)))
              (left-expression (projection-value left))
              (right-expression (projection-value right))
-             (defined
+             (typed
               (smt-all
                (list
                 (projection-guard left)
-                (projection-guard right)
-                (smt-app
-                 "value_outer_union_defined"
-                 (list
-                  (smt-app "dataMapEntries" (list left-expression))
-                  (smt-app "dataMapEntries" (list right-expression))))))))
-        (list
-         (outcome-ok
-          defined
-          (sym-value-constant
-           (sym-constant-value
-            (smt-app "value_union_data"
-                     (list left-expression right-expression)))))
-         (outcome-error (smt-not defined)))))
+                (projection-guard right))))
+             (merged
+              (bounded-value-outer-union
+               (value-data-map left-expression)
+               (value-data-map right-expression)
+               unroll-fuel)))
+        (value-transform-outcomes
+         typed merged
+         (lambda (entries)
+           (sym-value-constant
+            (sym-constant-value (value-data-map-expression entries)))))))
      ((and (string=? name "valueContains") (= (length arguments) 2))
       (let* ((right (project-value (car arguments)))
              (left (project-value (cadr arguments)))
              (left-expression (projection-value left))
              (right-expression (projection-value right))
-              (defined
+             (typed
               (smt-all
                (list
                 (projection-guard left)
-                (projection-guard right)
-                (smt-app
-                 "value_outer_nonnegative"
-                 (list (smt-app "dataMapEntries" (list left-expression))))
-                (smt-app
-                 "value_outer_nonnegative"
-                 (list (smt-app "dataMapEntries" (list right-expression))))))))
+                (projection-guard right))))
+             (left-entries (value-data-map left-expression))
+             (right-entries (value-data-map right-expression))
+             (left-domain
+              (bounded-value-outer-nonnegative left-entries unroll-fuel))
+             (right-domain
+              (bounded-value-outer-nonnegative right-entries unroll-fuel))
+             (contains
+              (bounded-value-outer-contains
+               left-entries right-entries unroll-fuel))
+             (left-completed
+              (value-bounded-predicate-completed left-domain))
+             (right-completed
+              (value-bounded-predicate-completed right-domain))
+             (left-valid (value-bounded-predicate-value left-domain))
+             (right-valid (value-bounded-predicate-value right-domain))
+             (domain-failed
+              (smt-smart-or
+               (smt-smart-and
+                left-completed (smt-smart-not left-valid))
+               (smt-smart-and
+                right-completed (smt-smart-not right-valid))))
+             (domain-ready
+              (value-smart-all
+               (list left-completed left-valid
+                     right-completed right-valid)))
+             (completed
+              (smt-smart-or
+               domain-failed
+               (smt-smart-and
+                domain-ready
+                (value-bounded-predicate-completed contains)))))
         (list
          (outcome-ok
-          defined
+          (smt-smart-and typed
+                         (smt-smart-and domain-ready completed))
           (sym-value-constant
            (sym-constant-bool
-            (smt-app "value_contains_data"
-                     (list left-expression right-expression)))))
-         (outcome-error (smt-not defined)))))
+            (value-bounded-predicate-value contains))))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (smt-smart-and typed domain-failed)))
+         (outcome-timeout
+          (smt-smart-and typed (smt-smart-not completed))))))
      ((and (string=? name "insertCoin") (= (length arguments) 4))
       (let* ((value (project-value (car arguments)))
              (quantity (project-integer (cadr arguments)))
@@ -3000,34 +3820,41 @@
              (quantity-expression (projection-value quantity))
              (token-expression (projection-value token))
              (currency-expression (projection-value currency))
-             (defined
+             (typed
               (smt-all
                (list
                 (projection-guard value)
                 (projection-guard quantity)
                 (projection-guard token)
-                (projection-guard currency)
-                (smt-or
-                 (smt-eq quantity-expression (smt-int 0))
-                 (smt-all
-                  (list
-                   (smt-le (smt-app "seq.len" (list currency-expression))
-                           (smt-int 32))
-                   (smt-le (smt-app "seq.len" (list token-expression))
-                           (smt-int 32))
-                   (smt-app "value_qty_valid"
-                            (list quantity-expression)))))))))
+                (projection-guard currency))))
+             (arguments-defined
+              (smt-smart-or
+               (smt-eq quantity-expression (smt-int 0))
+               (value-smart-all
+                (list
+                 (smt-le (smt-seq-length currency-expression) (smt-int 32))
+                 (smt-le (smt-seq-length token-expression) (smt-int 32))
+                 (value-quantity-valid quantity-expression)))))
+             (put
+              (bounded-value-outer-put
+               currency-expression token-expression quantity-expression
+               (value-data-map value-expression) unroll-fuel))
+             (completed (value-bounded-transform-completed put)))
         (list
          (outcome-ok
-          defined
+          (value-smart-all (list typed arguments-defined completed))
           (sym-value-constant
            (sym-constant-value
-            (smt-app
-             "value_insert_data"
-             (list currency-expression token-expression
-                   quantity-expression value-expression)))))
-         (outcome-error (smt-not defined)))))
-     (else #f)))
+            (value-data-map-expression
+             (value-bounded-transform-value put)))))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (smt-smart-and typed (smt-smart-not arguments-defined))))
+         (outcome-timeout
+          (value-smart-all
+           (list typed arguments-defined (smt-smart-not completed)))))))
+     (else #f))))
 
   (define unsupported-builtin-names
     '("sha2_256" "sha3_256" "blake2b_256"
@@ -3083,29 +3910,33 @@
     '("insertCoin" "lookupCoin" "unionValue" "valueContains" "valueData"
       "unValueData"))
 
-  (define (symbolic-evaluate-builtin builtin arguments)
-    (let ((name (compiler-builtin-name builtin)))
-      (cond
-       ((member name integer-builtin-names)
-        (or (symbolic-integer-arithmetic name arguments) error-outcomes))
-       ((member name basic-byte-builtin-names)
-        (or (symbolic-basic-bytes name arguments) error-outcomes))
-       ((member name string-builtin-names)
-        (or (symbolic-strings name arguments) error-outcomes))
-       ((member name control-pair-builtin-names)
-        (or (symbolic-control-and-pairs name arguments) error-outcomes))
-       ((member name list-builtin-names)
-        (or (symbolic-lists name arguments) error-outcomes))
-       ((member name data-builtin-names)
-        (or (symbolic-data-builtins name arguments) error-outcomes))
-       ((member name advanced-byte-builtin-names)
-        (or (symbolic-advanced-bytes name arguments) error-outcomes))
-       ((member name array-list-builtin-names)
-        (or (symbolic-list-array-builtins name arguments) error-outcomes))
-       ((member name value-builtin-names)
-        (or (symbolic-value-builtins name arguments) error-outcomes))
-       ((member name unsupported-builtin-names) timeout-outcomes)
-       (else error-outcomes))))
+  (define symbolic-evaluate-builtin
+    (case-lambda
+      ((builtin arguments) (symbolic-evaluate-builtin builtin arguments 32))
+      ((builtin arguments fuel)
+       (let ((name (compiler-builtin-name builtin)))
+         (cond
+          ((member name integer-builtin-names)
+           (or (symbolic-integer-arithmetic name arguments) error-outcomes))
+          ((member name basic-byte-builtin-names)
+           (or (symbolic-basic-bytes name arguments) error-outcomes))
+          ((member name string-builtin-names)
+           (or (symbolic-strings name arguments) error-outcomes))
+          ((member name control-pair-builtin-names)
+           (or (symbolic-control-and-pairs name arguments) error-outcomes))
+          ((member name list-builtin-names)
+           (or (symbolic-lists name arguments) error-outcomes))
+          ((member name data-builtin-names)
+           (or (symbolic-data-builtins name arguments) error-outcomes))
+          ((member name advanced-byte-builtin-names)
+           (or (symbolic-advanced-bytes name arguments) error-outcomes))
+          ((member name array-list-builtin-names)
+           (or (symbolic-list-array-builtins name arguments fuel)
+               error-outcomes))
+          ((member name value-builtin-names)
+           (or (symbolic-value-builtins name arguments fuel) error-outcomes))
+          ((member name unsupported-builtin-names) timeout-outcomes)
+          (else error-outcomes))))))
 
   ;;; ---- Automatic native-recursion compilation -------------------------
 

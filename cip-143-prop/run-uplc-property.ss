@@ -4,18 +4,22 @@
 ;;;   script_context : Data
 ;;;
 ;;; The UPLC term itself checks the WSC-relevant Plutus V3 ScriptContext
-;;; structure, searches for a programmable-token balance violation, and runs
-;;; the pinned production validator.  The asserted Boolean is therefore:
+;;; structure, searches for a programmable-token balance counterexample, and
+;;; runs the pinned production validator.  The `coverage` layout asserted
+;;; Boolean is therefore:
 ;;;
 ;;;   contextValid(x)
-;;;   && exists programmable asset. input(x) + mint(x) < output(x)
 ;;;   && programmableLogicGlobal(protocolParamsCS, x) succeeds
+;;;   && exists programmable asset. output(x) < input(x) + mint(x)
 ;;;
-;;; `unsat` is the desired negative-space result.
+;;; `unsat` proves the requested implication up to the independently selected
+;;; UPLC evaluation fuels.  The older layouts remain as diagnostics.
 (import (chezscheme)
         (plutuss)
         (plutuss smt syntax)
         (plutuss smt solver)
+        (prefix (plutuss smt compiler checked) checked:)
+        (prefix (plutuss smt compiler evaluation) evaluation:)
         (prefix (plutuss smt compiler recursion) recursion:)
         (cip143 artifact)
         (cip143 context)
@@ -68,12 +72,30 @@
   (if (> (length arguments) 2)
       (string->symbol (list-ref arguments 2))
       'monolithic))
-(unless (memq query-layout '(monolithic split context property validator))
+(define context-compile-fuel
+  (positive-integer-argument arguments 3 compile-fuel 'run-uplc-property))
+(define property-compile-fuel
+  (positive-integer-argument arguments 4 compile-fuel 'run-uplc-property))
+(define value-unroll-limit
+  (positive-integer-argument arguments 5 20 'run-uplc-property))
+(define fuel-diagnostic?
+  (let ((value (getenv "CIP143_FUEL_DIAGNOSTIC")))
+    (and value (or (string=? value "1") (string-ci=? value "true")))))
+(unless (memq query-layout
+              '(monolithic split acceptance coverage context property validator))
   (assertion-violation
    'run-uplc-property
-   "query layout must be monolithic, split, context, property, or validator"
+   "query layout must be monolithic, split, acceptance, coverage, context, property, or validator"
    query-layout))
-(z3-command (format "z3 -T:~a -smt2 -in" solver-seconds))
+(z3-command
+ (if (eq? query-layout 'acceptance)
+     ;; The satisfiable WSC witness has many empty collection tails.  Asking
+     ;; Z3 to prefer positive Boolean phases selects those base constructors
+     ;; early instead of exploring long cons chains first.
+     (format
+      "z3 -T:~a smt.phase_selection=1 smt.random_seed=9 -smt2 -in"
+      solver-seconds)
+     (format "z3 -T:~a -smt2 -in" solver-seconds)))
 
 (define production-program
   (cdr (text-envelope-program production-script-path)))
@@ -86,6 +108,8 @@
   (wsc-transfer-script-context-valid? context-variable))
 (define property-violation
   (programmable-token-property-violation? context-variable))
+(define output-shortfall
+  (programmable-token-output-shortfall? context-variable))
 (define validator-call
   (app configured-validator context-variable))
 (define validator-succeeds
@@ -109,6 +133,10 @@
 (define property-violation-source
   (app
    (lam "script_context_argument" property-violation)
+   (smt-parameter 1)))
+(define output-shortfall-source
+  (app
+   (lam "script_context_argument" output-shortfall)
    (smt-parameter 1)))
 (define validator-source
   (app configured-validator (smt-parameter 1)))
@@ -268,7 +296,26 @@
 ;; ordinary solver entry point for this recursive datatype query and request
 ;; the sole symbolic input directly, so satisfiability and witness generation
 ;; happen in one process and one check-sat call.
-(define (arbitrary-data-query-script compiled)
+(define (split-grouped-conjunction expression expected-count)
+  ;; `assertion-conjunction` in the compiler is right-associated.  Split only
+  ;; those outer group links: recursively flattening every `and` would also
+  ;; tear apart the internal CEK outcome formulas.
+  (if (= expected-count 1)
+      (list expression)
+      (if (and (eq? (smt-expr-tag expression) 'app)
+               (string=? (vector-ref expression 1) "and")
+               (= (length (vector-ref expression 2)) 2))
+          (cons
+           (car (vector-ref expression 2))
+           (split-grouped-conjunction
+            (cadr (vector-ref expression 2))
+            (- expected-count 1)))
+          (assertion-violation
+           'run-uplc-property
+           "checked compiler did not preserve the expected assertion group"
+           expected-count expression))))
+
+(define (arbitrary-data-query-script compiled split-count request-witness?)
   (let* ((generic-assumptions
           (symbolic-declaration-assumptions declaration))
          (commands
@@ -294,11 +341,24 @@
                 ((eq? (smt-command-tag command) 'get-model)
                  (set! output-commands-replaced
                        (+ output-commands-replaced 1))
-                 (cons
-                  (smt-get-value
-                   (list
-                    (smt-sym
-                     (symbolic-declaration-name declaration))))
+                 (if request-witness?
+                     (cons
+                      (smt-get-value
+                       (list
+                        (smt-sym
+                         (symbolic-declaration-name declaration))))
+                      result)
+                     result))
+                ;; Keep the UPLC observations as separate solver assertions.
+                ;; The checked compiler groups them into a right-associated
+                ;; conjunction for its normal API.  Splitting only that
+                ;; top-level group lets Z3 simplify context shape before the
+                ;; larger validator and property relations.
+                ((and split-count assertion)
+                 (append
+                  (map smt-assert
+                       (split-grouped-conjunction
+                        assertion split-count))
                   result))
                 (else (cons command result)))))
            '()
@@ -351,8 +411,9 @@
             ((unknown) 'unknown)
             (else #f))))))
 
-;; Ground semantic sanity only; this is not a fixture-backed symbolic query.
-(unless (eq? query-layout 'validator)
+;; Ground semantic sanity for property-oriented modes only.  The acceptance
+;; benchmark deliberately does not read a fixture at all.
+(when (memq query-layout '(monolithic split context property))
   (let* ((fixture (read-cbor-hex-data fixture-path))
          (fixture-term (data-constant fixture))
          (quantity-paths
@@ -386,6 +447,10 @@
  (case query-layout
    ((monolithic split)
     "formula: exists x : Data. UPLC-context-valid(x) AND WSC(x) passes AND UPLC-balance-violation(x)\n")
+   ((acceptance)
+    "formula: exists x : Data. UPLC-context-valid(x) AND WSC(x) passes\n")
+   ((coverage)
+    "formula: exists x : Data. UPLC-context-valid(x) AND WSC(x) passes AND UPLC-(output < input + mint)(x)\n")
    ((context)
     "formula: exists x : Data. UPLC-context-valid(x)\n")
    ((property)
@@ -394,10 +459,19 @@
     "formula: exists x : Data. WSC(x) passes\n")))
 (printf "symbolic declarations: 1 (script_context : Data)\n")
 (printf "SMT ScriptContext construction/shape assertions: none\n")
-(unless (eq? query-layout 'validator)
+(when (memq query-layout '(monolithic split property))
   (printf "UPLC property: for every output token under every TransferAct directory policy, input + mint >= output\n"))
+(when (eq? query-layout 'coverage)
+  (printf "UPLC counterexample: some TransferAct input or Member-minted token has output < input + mint\n"))
 (printf "compile fuel: ~a\nsolver timeout seconds: ~a\n"
         compile-fuel solver-seconds)
+(printf "Value builtin unroll limit: ~a\n" value-unroll-limit)
+(when fuel-diagnostic?
+  (printf "fuel-frontier diagnostic: enabled\n"))
+(when (memq query-layout '(split acceptance coverage context))
+  (printf "context-check compile fuel: ~a\n" context-compile-fuel))
+(when (eq? query-layout 'coverage)
+  (printf "property-check compile fuel: ~a\n" property-compile-fuel))
 (printf "query layout: ~a\n" query-layout)
 (flush-output-port (current-output-port))
 
@@ -406,6 +480,9 @@
         (smt-normalize-flat-term context-valid-source))
        (normalized-property
         (smt-normalize-flat-term property-violation-source))
+       (normalized-output-shortfall
+        (and (eq? query-layout 'coverage)
+             (smt-normalize-flat-term output-shortfall-source)))
        (normalized-validator
         (smt-normalize-flat-term validator-source))
        (normalized-monolithic
@@ -413,6 +490,8 @@
              (smt-normalize-flat-term monolithic-query-source)))
        (normalize-ms (- (real-time) normalize-start)))
   (unless (and normalized-context normalized-property normalized-validator
+               (or (not (eq? query-layout 'coverage))
+                   normalized-output-shortfall)
                (or (not (eq? query-layout 'monolithic))
                    normalized-monolithic))
     (error 'run-uplc-property "UPLC normalization failed"))
@@ -429,6 +508,14 @@
           (remaining-self-application-redex-count normalized-context)
           (remaining-self-application-redex-count normalized-property)
           (remaining-self-application-redex-count normalized-validator))
+  (when normalized-output-shortfall
+    (printf "recognized recursion points (output-shortfall): ~a\n"
+            (native-binding-count normalized-output-shortfall))
+    (printf "distinct r-r redexes (output-shortfall): ~a\n"
+            (self-application-redex-count normalized-output-shortfall))
+    (printf "r-r redexes left after discovery (output-shortfall): ~a\n"
+            (remaining-self-application-redex-count
+             normalized-output-shortfall)))
   (trace-remaining-self-applications 'validator normalized-validator)
   (when normalized-monolithic
     (printf "recognized recursion points (monolithic wrapper): ~a\n"
@@ -441,7 +528,10 @@
          ;; symbol; it merely avoids hiding the validator behind a giant
          ;; symbolic if/then/else outcome tree.
          (compiled
-          (case query-layout
+          (parameterize
+              ((evaluation:current-value-builtin-unroll-limit
+                value-unroll-limit))
+           (case query-layout
             ((monolithic)
              (compile-bool-true
               compile-fuel declarations normalized-monolithic))
@@ -452,25 +542,52 @@
               declarations
               (list
                (assertion-returns-bool
-                compile-fuel #t normalized-context)
+                context-compile-fuel #t normalized-context)
                (assertion-returns-bool
                 compile-fuel #t normalized-property))
               normalized-validator))
+            ((acceptance)
+             (compile-with-assertions-checked
+              expectation-succeeds
+              compile-fuel
+              declarations
+              (list
+                (assertion-returns-bool
+                 context-compile-fuel #t normalized-context))
+              normalized-validator))
+            ((coverage)
+             (compile-with-assertions-checked
+              (expectation-bool #t)
+              property-compile-fuel
+              declarations
+              (list
+               (assertion-returns-bool
+                context-compile-fuel #t normalized-context)
+               (assertion-succeeds
+                compile-fuel normalized-validator))
+              normalized-output-shortfall))
             ((context)
              (compile-bool-true
-              compile-fuel declarations normalized-context))
+              context-compile-fuel declarations normalized-context))
             ((property)
              (compile-bool-true
               compile-fuel declarations normalized-property))
             ((validator)
              (compile-succeeds
-              compile-fuel declarations normalized-validator))))
+              compile-fuel declarations normalized-validator)))))
          (compile-ms (- (real-time) compile-start)))
     (printf "compiler ms: ~a\n" compile-ms)
     (unless compiled
       (printf "compile result: rejected/unresolved\n")
       (exit 2))
-    (let* ((query-script (arbitrary-data-query-script compiled))
+    (let* ((query-script
+            (arbitrary-data-query-script
+             compiled
+             (case query-layout
+               ((acceptance) 2)
+               ((coverage) 3)
+               (else #f))
+             #t))
            (query-smtlib (smt-render-script-dag query-script))
            (output-path (getenv "CIP143_UPLC_SMT_OUT")))
       (printf "generated native SMT functions: ~a\n"
@@ -495,8 +612,106 @@
                 (and run (z3-run-exit-status run)))
         (printf "status: ~a\n" status)
         (if (eq? status 'sat)
-            (printf "witness:\n~a\n"
-                    (trim-whitespace (z3-run-stdout run)))
+            (begin
+              (printf "witness:\n~a\n"
+                      (trim-whitespace (z3-run-stdout run)))
+              (printf "classification: COUNTEREXAMPLE CANDIDATE -- completed symbolic path found; replay with CEK\n"))
             (unless status
-          (printf "Z3 output: ~a\n"
-                  (and run (trim-whitespace (z3-run-stdout run))))))))))
+              (printf "Z3 output: ~a\n"
+                      (and run (trim-whitespace (z3-run-stdout run))))))
+        (when (and (not fuel-diagnostic?) (eq? status 'unsat))
+          (printf "classification: BOUNDED UNSAT -- timeout frontier was not checked\n"))
+        (when (and (not fuel-diagnostic?)
+                   (not (memq status '(sat unsat))))
+          (printf "classification: INCONCLUSIVE -- Z3 did not decide the counterexample query\n"))
+
+        ;; A finite symbolic evaluator has two fundamentally different
+        ;; negative results.  The ordinary query asks for an actual successful
+        ;; counterexample.  These follow-up queries ask whether an evaluation
+        ;; can instead reach its explicit timeout outcome.  Only UNSAT for the
+        ;; counterexample *and* every relevant frontier query is a proof; SAT
+        ;; here means the selected fuel is insufficient, not that the script
+        ;; failed or the property held.
+        (when (and fuel-diagnostic?
+                   (eq? query-layout 'coverage)
+                   (not (eq? status 'sat)))
+          (letrec
+              ((run-frontier
+                (lambda (label target-fuel assertions target)
+                  (printf "compiling ~a fuel-frontier query...\n" label)
+                  (flush-output-port (current-output-port))
+                  (let* ((frontier-compiled
+                          (parameterize
+                              ((evaluation:current-value-builtin-unroll-limit
+                                value-unroll-limit))
+                            (checked:compile-unresolved-with-assertions-diagnostic
+                             target-fuel declarations assertions target)))
+                         (frontier-script
+                          (and frontier-compiled
+                               (arbitrary-data-query-script
+                                frontier-compiled #f #f)))
+                         (frontier-smtlib
+                          (and frontier-script
+                               (smt-render-script-dag frontier-script))))
+                    (if (not frontier-smtlib)
+                        (begin
+                          (printf "~a frontier compile: rejected\n" label)
+                          'compile-failed)
+                        (begin
+                          (printf "~a frontier SMT-LIB bytes: ~a\n"
+                                  label (string-length frontier-smtlib))
+                          (flush-output-port (current-output-port))
+                          (let* ((frontier-run
+                                  (parameterize
+                                      ((z3-command
+                                        (format
+                                         "z3 -T:~a smt.phase_selection=1 smt.random_seed=9 -smt2 -in"
+                                         solver-seconds)))
+                                    (run-z3-raw frontier-smtlib)))
+                                 (frontier-status
+                                  (solver-status frontier-run)))
+                            (printf "~a frontier status: ~a\n"
+                                    label frontier-status)
+                            frontier-status)))))))
+            (let ((context-frontier
+                   (run-frontier
+                    "context" context-compile-fuel '() normalized-context)))
+              (cond
+             ((eq? context-frontier 'sat)
+              (printf "classification: INCONCLUSIVE -- a context check can reach the fuel frontier\n"))
+             ((not (eq? context-frontier 'unsat))
+              (printf "classification: INCONCLUSIVE -- context frontier solver did not decide\n"))
+             (else
+              (let ((validator-frontier
+                     (run-frontier
+                      "validator"
+                      compile-fuel
+                      (list
+                       (assertion-returns-bool
+                        context-compile-fuel #t normalized-context))
+                      normalized-validator)))
+                (cond
+                 ((eq? validator-frontier 'sat)
+                  (printf "classification: INCONCLUSIVE -- validator evaluation can reach the fuel frontier\n"))
+                 ((not (eq? validator-frontier 'unsat))
+                  (printf "classification: INCONCLUSIVE -- validator frontier solver did not decide\n"))
+                 (else
+                  (let ((property-frontier
+                         (run-frontier
+                          "property"
+                          property-compile-fuel
+                          (list
+                           (assertion-returns-bool
+                            context-compile-fuel #t normalized-context)
+                           (assertion-succeeds
+                            compile-fuel normalized-validator))
+                          normalized-output-shortfall)))
+                    (cond
+                     ((eq? property-frontier 'sat)
+                      (printf "classification: INCONCLUSIVE -- property evaluation can reach the fuel frontier\n"))
+                     ((not (eq? property-frontier 'unsat))
+                      (printf "classification: INCONCLUSIVE -- property frontier solver did not decide\n"))
+                     ((eq? status 'unsat)
+                      (printf "classification: PROVED -- counterexample and all relevant timeout frontiers are UNSAT\n"))
+                     (else
+                      (printf "classification: INCONCLUSIVE -- no reachable fuel frontier, but the counterexample solver did not decide\n"))))))))))))))))

@@ -32,10 +32,10 @@
               (symbolic-declaration-assumptions (symbolic-string "x"))) 4)
 (check-equal 'data-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-data "x"))) 17)
+              (symbolic-declaration-assumptions (symbolic-data "x"))) 14)
 (check-equal 'value-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-value "x"))) 17)
+              (symbolic-declaration-assumptions (symbolic-value "x"))) 14)
 (check-equal 'bytes-literal-prelude
              (prelude-count (list (smt-bytes (bytevector 1)))) 1)
 (check-equal 'string-literal-prelude
@@ -52,7 +52,7 @@
 (check-equal 'list-prelude
              (prelude-count
               (list (smt-app "vlist_length"
-                             (list (smt-app "VNil" '()))))) 14)
+                             (list (smt-app "VNil" '()))))) 7)
 (check-equal 'utf8-prelude
              (prelude-count
               (list (smt-app "uplc_encodeUtf8"
@@ -60,7 +60,7 @@
 (check-equal 'advanced-bytes-prelude
              (prelude-count
               (list (smt-app "uplc_countSetBits"
-                             (list (smt-bytes (bytevector 1)))))) 47)
+                             (list (smt-bytes (bytevector 1)))))) 44)
 (check-equal 'exp-mod-prelude
              (prelude-count
               (list (smt-app "uplc_expModInteger"
@@ -68,11 +68,11 @@
                                    (smt-int 5))))) 8)
 (check-equal 'known-datatype-prelude
              (prelude-count
-              (list (smt-app "VInt" (list (smt-int 1))))) 9)
+              (list (smt-app "VInt" (list (smt-int 1))))) 6)
 (check-equal 'known-tester-prelude
              (prelude-count
               (list (smt-is-ctor
-                     "VInt" (smt-sym "$u$120")))) 9)
+                     "VInt" (smt-sym "$u$120")))) 6)
 (check-equal 'unknown-helper-conservative-full-prelude
              (prelude-count
               (list (smt-app "future_unregistered_helper" '()))) 115)

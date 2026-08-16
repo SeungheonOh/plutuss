@@ -1,9 +1,9 @@
 ;;; Sharing-aware SMT-LIB renderer.
 ;;;
 ;;; Repeated compound nodes are recovered through Scheme object identity and
-;;; emitted once through nested SMT `let` bindings.  This is an operational
-;;; rendering optimization only; the checked structural expression is not
-;;; rewritten.
+;;; emitted once through dependency-layered SMT `let` bindings.  This is an
+;;; operational rendering optimization only; the checked structural
+;;; expression is not rewritten.
 (library (plutuss smt dag-render)
   (export
    smt-dag-render-result? smt-dag-render-text smt-dag-render-bindings
@@ -78,7 +78,15 @@
                  (map flatten (vector-ref argument 2)))
           (list argument)))
     (if (or (string=? name "and") (string=? name "or"))
-        (apply append (map flatten arguments))
+        (let ((seen (make-eq-hashtable)))
+          (filter
+           (lambda (argument)
+             (if (hashtable-ref seen argument #f)
+                 #f
+                 (begin
+                   (hashtable-set! seen argument #t)
+                   #t)))
+           (apply append (map flatten arguments))))
         arguments))
 
   (define (render-shared identifiers references may-reference? expression)
@@ -139,9 +147,34 @@
               (hashtable-set! used-names name #t)
               (values name (+ identifier 1)))))))
 
-  ;; A binding is (name . rendered-rhs).
+  ;; The right-hand side renderer stops at every shared descendant, so its
+  ;; dependency level is one greater than the maximum level of those
+  ;; descendants.  Unshared nodes are transparent here, just as they are in
+  ;; `render-shared`.
+  (define (binding-dependency-level expression identifiers levels references)
+    (let loop ((work (children expression)) (maximum -1))
+      (if (null? work)
+          (+ maximum 1)
+          (let ((child (car work)) (rest (cdr work)))
+            (if (should-bind? references child)
+                (let ((identifier
+                       (hashtable-ref identifiers child #f))
+                      (level (hashtable-ref levels child #f)))
+                  ;; Children are finished before their parent.  Treat a
+                  ;; missing entry as an internal renderer invariant failure,
+                  ;; rather than silently producing an out-of-scope SMT name.
+                  (unless (and identifier (integer? level) (>= level 0))
+                    (assertion-violation
+                     'binding-dependency-level
+                     "shared descendant was not rendered before its parent"
+                     child))
+                  (loop rest (max maximum level)))
+                (loop (append (children child) rest) maximum))))))
+
+  ;; A binding is #(name rendered-rhs dependency-level).
   (define (build-bindings root references used-names)
-    (let ((identifiers (make-eq-hashtable)))
+    (let ((identifiers (make-eq-hashtable))
+          (levels (make-eq-hashtable)))
       (let loop ((work (list (vector 'visit root)))
                  (next 0) (reverse-bindings '()))
         (if (null? work)
@@ -178,28 +211,64 @@
                                    (fresh-name used-names next)))
                        (let ((right-hand-side
                               (render-shared identifiers references #f
-                                             expression)))
+                                             expression))
+                             (level
+                              (binding-dependency-level
+                               expression identifiers levels references)))
                          (hashtable-set! identifiers expression name)
+                         (hashtable-set! levels expression level)
                          (loop rest next-name
-                               (cons (cons name right-hand-side)
+                               (cons (vector name right-hand-side level)
                                      reverse-bindings))))))))))))
+
+  ;; SMT-LIB `let` bindings in one binder list are simultaneous: a right-hand
+  ;; side cannot refer to a sibling.  Bindings with the same dependency level
+  ;; are therefore precisely the ones that are safe to put in one list.  The
+  ;; old renderer used one nested `let` per binding, even when thousands were
+  ;; independent, which added substantial parser-only syntax to large CEK
+  ;; queries.
+  (define (bindings-by-level bindings)
+    (if (null? bindings)
+        '()
+        (let* ((maximum
+                (fold-left
+                 (lambda (result binding)
+                   (max result (vector-ref binding 2)))
+                 0 bindings))
+               (buckets (make-vector (+ maximum 1) '())))
+          (for-each
+           (lambda (binding)
+             (let ((level (vector-ref binding 2)))
+               (vector-set!
+                buckets level (cons binding (vector-ref buckets level)))))
+           bindings)
+          (map reverse (vector->list buckets)))))
+
+  (define (render-binding-group output bindings)
+    (put-string output "(let (")
+    (let loop ((remaining bindings) (first? #t))
+      (unless (null? remaining)
+        (unless first? (put-char output #\space))
+        (let ((binding (car remaining)))
+          (put-char output #\()
+          (put-string output (vector-ref binding 0))
+          (put-char output #\space)
+          (put-string output (vector-ref binding 1))
+          (put-char output #\)))
+        (loop (cdr remaining) #f)))
+    (put-string output ") "))
 
   (define (smt-render-expr-dag-result expression)
     (let-values (((references used-names) (scan expression)))
       (let-values (((identifiers bindings)
                     (build-bindings expression references used-names)))
-        (let ((output (open-output-string)))
+        (let ((output (open-output-string))
+              (groups (bindings-by-level bindings)))
           (for-each
-           (lambda (binding)
-             (put-string output "(let ((")
-             (put-string output (car binding))
-             (put-char output #\space)
-             (put-string output (cdr binding))
-             (put-string output ")) "))
-           bindings)
+           (lambda (group) (render-binding-group output group)) groups)
           (put-string output
                       (render-shared identifiers references #f expression))
-          (for-each (lambda (_) (put-char output #\))) bindings)
+          (for-each (lambda (_) (put-char output #\))) groups)
           (make-smt-dag-render-result
            (get-output-string output) (length bindings))))))
 

@@ -10,9 +10,8 @@ The public workflow is:
 ```text
 UPLC DSL term + symbolic declarations + UPLC assertions/query plan
     -> named/de Bruijn normalization
-    -> whole-term fixpoint discovery
-    -> checked symbolic evaluation
-       (native recursive definitions where supported, bounded fallback otherwise)
+    -> fuel-bounded symbolic evaluation
+       (including symbolic unrolling of UPLC fixpoint combinators)
     -> guarded success/error/unresolved outcomes
     -> observable-result condition
     -> structural SMT command tree
@@ -219,6 +218,7 @@ constants. The facade exports these constructors:
 | `(symbolic-bytes name)` | `Bytes` | ByteString constant | `bytes_valid` |
 | `(symbolic-string name)` | `UString` | String constant | `ustring_valid` |
 | `(symbolic-data name)` | `Data` | Data constant | `data_valid` |
+| `(symbolic-arbitrary-data name)` | `Data` | Over-approximated Data constant | None |
 | `(symbolic-data-shaped name expression)` | `Data` | Data constant represented by a structural SMT `Data` expression | equality to `expression` and `data_valid` |
 | `(symbolic-data-list name)` | `DataList` | UPLC `List Data` constant | `dlist_valid` |
 | `(symbolic-data-pair-list name)` | `DataPairList` | UPLC `List (Pair Data Data)` constant | `dplist_valid` |
@@ -245,6 +245,12 @@ field lists is an advanced lower-level use of `(plutuss smt compiler value)`.
 `symbolic-value` is useful when the input may have several first-order runtime
 shapes, such as an integer, list, pair, data value, array, or constructor. It
 does not turn closures or delayed computations into first-order SMT data.
+
+`symbolic-arbitrary-data` deliberately omits recursive validity and ByteString
+element-range guards. Use it only when the UPLC program is intended to perform
+the relevant decoding itself. It is an over-approximation: an `unsat` result
+still applies to the real Data subset, but a `sat` witness must be range-checked
+or replayed before it is treated as a real UPLC input.
 
 `symbolic-data-shaped` is intended for schema-known values such as a Plutus
 `ScriptContext`: callers construct its fixed `DConstr`/`DList`/`DMap` shell
@@ -726,8 +732,11 @@ insertCoin lookupCoin unionValue valueContains valueData unValueData
 ```
 
 These operations use a canonical `Data`-map encoding in the symbolic IR. Map
-validation, lookup, union, containment, and insertion are structural recursive
-SMT definitions; malformed or non-canonical Value data remains an error path.
+validation, lookup, union, containment, and insertion are expanded into a
+finite, non-recursive SMT expression DAG. The default map frontier is 20 and
+can be changed with `current-value-builtin-unroll-limit`. Reaching a non-empty
+tail beyond that frontier is an explicit timeout outcome; malformed or
+non-canonical Value data and signed-128 overflow remain error outcomes.
 
 The checked boundary rejects every builtin outside that whitelist. In
 particular, the compiler does not currently support:
@@ -751,7 +760,7 @@ The implementation is split by runtime responsibility:
 | `(plutuss smt compiler value)` | Symbolic UPLC values, typed projections, guarded outcomes, literal encoding, and list-length hints. |
 | `(plutuss smt compiler declarations)` | Symbolic input declarations and mandatory decoding assumptions. |
 | `(plutuss smt compiler evaluation)` | Fueled symbolic CEK evaluation and static/symbolic builtin dispatch. |
-| `(plutuss smt compiler recursion)` | Whole-UPLC discovery of Plutarch fixpoint shapes and closed recursive binding metadata. |
+| `(plutuss smt compiler recursion)` | Optional diagnostic analysis of Plutarch fixpoint shapes; production query compilation does not lower them to SMT recursive functions. |
 | `(plutuss smt compiler compaction)` | Join-point outcome compaction. |
 | `(plutuss smt compiler query)` | Expectations, UPLC assertions, source-rooted query plans, and structural script assembly. |
 | `(plutuss smt compiler prelude-forms)` | Fixed SMT prelude as Scheme S-expression trees. |
@@ -779,75 +788,48 @@ arbitrary declarations, and arbitrary solver-control commands. Public prelude
 accessors return fresh trees so caller mutation cannot change later compiler
 runs.
 
-### Native UPLC recursion
+### Fuel-bounded UPLC recursion
 
-Native recursion is automatic on every production query path. After named UPLC
-has been normalized and checked, the compiler scans the complete term for the
-three alpha-equivalent fixpoint shapes used by Plutarch's
-[`pfixHoisted`, `pfix`, and `pfixInline`](https://github.com/Plutonomicon/plutarch-plutus/blob/master/Plutarch/Internal/Fix.hs).
-It also tracks the ordinary final-UPLC lambda application that binds the
-hoisted `pfixHoisted` combinator before use. Each recognized point records its
-arity, recursive body, and self-application convention; any number of
-independent recognized points in one program are collected into one generated
-`define-funs-rec` command.
+Production query compilation does not closure-convert UPLC lambdas or emit
+them with `define-fun-rec`/`define-funs-rec`. Applications, delays, forces, and
+fixpoint combinators all go through the ordinary symbolic CEK evaluator. Each
+recursive call consumes semantic fuel and is expanded into the resulting
+guarded expression DAG.
 
-This is a UPLC-to-SMT compiler path, not an API that accepts pre-extracted
-Scheme functions. “Lowering builtins, force/delay, and applications” means the
-compiler replaces only the recognized fixed-point value with a private
-recursive callable, then sends the recursive body through the same symbolic
-CEK machinery as the rest of the script:
+This keeps the emitted meaning operational and finite. A `sat` model identifies
+a real completed execution within the selected frontier. An `unsat` result says
+only that no matching completed execution exists within that frontier; timeout
+outcomes must be ruled out separately before interpreting it as an unbounded
+claim. Increasing fuel can grow formulas rapidly, so existential witness
+searches should use the smallest fuel that reaches and replays a complete
+accepting path.
 
-- lambda/application nodes still build and apply the ordinary symbolic CEK
-  environment;
-- `delay` creates a thunk and `force` evaluates it, preserving UPLC lazy
-  `ifThenElse` behavior;
-- builtin descriptors still go through the existing static or symbolic builtin
-  lowering, including type guards and runtime-error outcomes;
-- a saturated call to the private recursive callable becomes an SMT recursive
-  call rather than another Scheme-side expansion of the combinator.
+Symbolic `dropList` follows the same finite policy: the compiler emits a guarded
+list prefix and a timeout outcome beyond its structural frontier. Literal byte
+and string sequences are rendered with flat sequence concatenation instead of
+deeply nested binary syntax.
 
-The first optimized structural specialization is a closed unary recursion whose
-outer lazy condition is `nullList` of its argument. The compiler emits typed
-`ValList` and `DataList` functions plus a `Val` dispatcher. Lazy UPLC conditionals
-inside the body are compiled as nested SMT `ite` expressions, so recursive
-calls remain in the branch that executes them. A branch-local structural SMT
-`let` shares the `NativeRecResult` among its success test, error test, and value
-projection instead of asking Z3 to unfold the same call three times.
+The fixed SMT prelude still contains recursive definitions for the semantics of
+some atomic builtins, such as lexicographic ByteString comparison. Symbolic
+CIP-153 Value-map traversal is not among them: it uses the bounded lowering
+above. The source prelude retains the older Value helpers for compatibility,
+but builtin compilation no longer references or emits them.
 
-Two private datatypes preserve the existing bounded operational contract:
+### Distinguishing proof from fuel exhaustion
 
-- `NativeRecResult` distinguishes `NativeOk Val`, `NativeError`, and
-  `NativeTimeout`;
-- `NativeFuel` is a structural zero/successor guard for list recursion. The
-  compiler derives its finite constructor chain conservatively from the public
-  integer CEK fuel and the measured base/recursive-call depths of the UPLC body.
+The compiler represents structural or CEK exhaustion as `outcome-timeout`,
+separately from both success and runtime error. The low-level checked module
+exposes `compile-unresolved-with-assertions-diagnostic` for tooling that must
+query that frontier. A satisfying diagnostic query means only “a timeout path
+is reachable after these assertions”; it is never a script result or a
+counterexample.
 
-Discovery is conservative per fixpoint. First-order outer captures are
-lambda-lifted into generated SMT arguments, and closed, fully-forced builtin
-aliases are inlined. Other function-valued captures, escaped recursive
-closures, higher-order recursive arguments/results, ambiguous self use, and
-unrecognized encodings remain ordinary UPLC and use bounded evaluation. This
-permits one script to mix several native functions with a conservative fallback
-for an unsupported helper. If compiling any selected native definition fails,
-the compiler atomically discards the transformed plan and retries the complete
-original term. Closed first-order non-list recursion has a generic guarded
-native encoding; the list specialization is the path tuned for structural Z3
-unfolding.
-
-[`example-smt-native-recursion.ss`](../example-smt-native-recursion.ss) is the
-minimal end-to-end demonstration. It supplies one fully named UPLC AST, binds
-both `sorted` and `length` through the UPLC `pfixHoisted` shape, and asks for
-the UPLC equivalent of `sorted n = true /\ length n = 10`. The public
-`smt-compile-bool-true` call discovers both functions, emits one recursive group
-(six typed internal functions), and solves the existential query as `sat`.
-
-Native SMT recursion improves this class of query because the recursive body is
-emitted once instead of being duplicated at every compiler fuel level. It is
-not a blanket guarantee that every recursive query will solve faster. Z3
-handles recursive definitions by incremental unfolding/iterative deepening and
-does not add an induction principle, so a poor recursion guard or a query that
-needs induction can still be slow or return `unknown`; see the
-[Z3 recursive-functions guide](https://microsoft.github.io/z3guide/docs/logic/Recursive%20Functions/).
+For a negative-space proof, run the ordinary counterexample query and the
+corresponding timeout query over the same declarations, assertions, program,
+and fuel. Only `UNSAT` for both supports a proof interpretation. Ordinary
+query `UNSAT` plus frontier `SAT` is `INCONCLUSIVE` due to insufficient fuel;
+solver `unknown`/process timeout is separately `INCONCLUSIVE` because Z3 did
+not decide the formula.
 
 ## Optimizations
 
@@ -917,9 +899,11 @@ the value/Data datatypes, validity predicates, integer division, ByteString
 ordering, list helpers, UTF-8, advanced ByteString operations, and modular
 exponentiation.
 
-Unknown expression heads fail conservatively to the full prelude. The
-dependency scan also falls back to all sections after 100,000 visited nodes, so
-an optimization budget cannot produce an under-specified script.
+Unknown application heads fail conservatively to the full prelude. The
+dependency scan follows the compiler expression DAG by object identity, so a
+shared node is visited once and cycles terminate defensively. Declaration
+sorts seed the scan even when an assertion is statically false or never
+inspects its symbolic input.
 
 ### DAG-aware rendering
 

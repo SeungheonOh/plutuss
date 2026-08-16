@@ -1,89 +1,61 @@
-# Native recursion, CEK fuel, and WSC query coverage
+# Symbolic unrolling, CEK fuel, and WSC query coverage
 
-This note records what the native-recursion SMT compiler does and, more
-importantly, what a solver result does and does not prove for the compiled WSC
-validator.
+This note records what a solver result does and does not establish for a WSC
+query compiled by the fuel-bounded symbolic evaluator.
 
 ## Short answer
 
-Native recursion removes repeated SMT syntax for recognized UPLC fixed points,
-but it does **not** remove Plutuss's finite CEK semantics. A compiled query can
-still produce `Timeout` on a path whose CEK budget is exhausted. Therefore:
+UPLC recursion is not emitted as native SMT recursion. The compiler executes
+fixpoint combinators with the ordinary symbolic CEK evaluator and unrolls every
+completed path into a finite guarded SMT expression. When fuel runs out, that
+path becomes a timeout outcome.
 
-- `sat` means Z3 found a successful path within the compiled fuel domain;
-- `unsat` means there is no successful path within that fuel domain;
-- `unsat` alone does not prove that every in-domain UPLC path was evaluated far
-  enough.
+- `sat` means Z3 found a completed matching path inside the selected fuel
+  frontier. The witness should still be replayed with the real CEK evaluator.
+- `unsat` means no completed matching path exists inside that frontier.
+- `unsat` alone does not prove that a matching execution cannot exist beyond
+  the frontier.
 
-Before treating a negative-space `unsat` as a complete theorem for a bounded
-transaction domain, run a separate timeout-reachability query and prove that it
-is also `unsat`.
+Before treating a negative-space `unsat` as a theorem for a bounded transaction
+domain, compile a separate timeout-reachability query over the same domain and
+show that it is also `unsat`.
 
-## Two independent kinds of bound
+## Independent bounds
 
-The experiment has two unrelated controls:
+Three controls must not be conflated:
 
-1. **SMT data-domain bounds.** These describe the symbolic input family, such
-   as input/output/reference-input cardinalities and nested `Data` width/depth.
-   The recursive Ledger schema uses a literal bound of 20 for each transaction
-   list. This value is not derived from CEK fuel.
-2. **UPLC CEK fuel.** This limits how far the compiler evaluates the supplied
-   UPLC program on symbolic inputs. It covers all CEK work, including decoding,
-   branches, applications, builtins, and calls into recognized recursive
-   functions.
+1. **Input-domain bounds** describe the symbolic data family, such as maximum
+   transaction-list cardinality or nested `Data` depth and width.
+2. **CEK fuel** limits symbolic evaluation of all UPLC work: decoding,
+   applications, branches, builtins, and recursive self-application.
+3. **Value builtin unroll limit** bounds each symbolic CIP-153 sorted-map
+   traversal. It defaults to 20 and is independent of transaction-list bounds.
+   Exhaustion is a timeout outcome, not an empty map, zero quantity, or builtin
+   error.
 
-Setting the SMT list ceiling to 20 does not imply that a query compiled with
-CEK fuel 250 evaluates every validator path for every 20-element transaction.
+A list ceiling of 20 does not imply that a particular CEK fuel evaluates every
+validator path for every 20-element transaction.
 
-## What native recursive lowering emits
+## Why bounded `unsat` can be incomplete
 
-The compiler discovers supported UPLC fixed-point shapes and emits their bodies
-once in an SMT-LIB `define-funs-rec` group. Recursive calls refer back to those
-definitions instead of copying the body at every call site.
+`compile-succeeds` asserts that at least one evaluation outcome completes
+successfully. Error and timeout outcomes do not satisfy that expectation. This
+is fail-closed for witness search, but a timeout path is absent from the
+successful search space.
 
-The generated functions still preserve finite execution semantics:
-
-- structurally recursive list functions receive a finite `NativeFuel` value;
-- generic recursive functions receive decreasing integer fuel;
-- generated calls return `NativeOk`, `NativeError`, or `NativeTimeout`;
-- surrounding, non-recursive CEK evaluation still consumes the query's CEK
-  budget.
-
-This is why increasing CEK fuel can increase compilation time and formula size
-even though the recursive function body itself is emitted only once. More fuel
-keeps more surrounding paths alive before they become `Timeout`.
-
-Unsupported compiler input is different from fuel exhaustion. The checked
-compiler rejects unsupported syntax or invalid declarations. A supported term
-that runs out of fuel remains a valid compiled query with an explicit timeout
-outcome.
-
-## Why an under-fuelled `unsat` can be incomplete
-
-`compile-bool-true` asserts that at least one evaluation outcome successfully
-returns Boolean `true`. Error and timeout outcomes do not satisfy that
-expectation. This is fail-closed for finding successful executions, but it also
-means a path that times out is absent from the successful search space.
-
-For the property
+For a negative-space query such as
 
 ```text
 validator accepts(context)
 and selected_output(context) > selected_input(context)
 ```
 
-an `unsat` result may mean either:
+an `unsat` result can mean either that no violating accepted context exists in
+the domain, or that a relevant path timed out before the compiler established
+acceptance and the violation.
 
-1. no violating accepted context exists in the input domain; or
-2. a relevant context reaches `Timeout` before acceptance or violation is
-   established.
-
-The property query alone cannot distinguish these cases.
-
-## Required coverage check
-
-For a chosen symbolic domain `D` and CEK fuel `F`, establish two separate
-results:
+For symbolic domain `D` and fuel `F`, the bounded proof obligation is therefore
+the pair:
 
 ```text
 Coverage(F): D(context) and evaluation_F(program, context) = Timeout
@@ -91,123 +63,81 @@ Property(F): D(context) and validator_accepts_F(context)
              and property_violation_F(context)
 ```
 
-The desired proof sequence is:
+Both queries must be `unsat`, with identical program, declarations, structural
+assumptions, CEK fuel, and Value unroll limit. When assertions are staged, the
+frontier check is staged too: check context timeout first, validator timeout
+under a completed valid context second, and property timeout under completed
+context/validator assertions third.
 
-1. `Coverage(F)` is `unsat`.
-2. `Property(F)` is `unsat`.
+## Current existential calibration
 
-Only the pair establishes the bounded theorem. The coverage query must use the
-same production UPLC, symbolic declarations, structural assumptions, and fuel
-as the property query.
-
-Length observations from one recursive helper are not a replacement for this
-check. They certify only that helper's scan depth, not every branch of the WSC
-validator.
-
-## Measured fuel calibration
-
-For the two native list scans in the standalone token predicate, the generated
-guards gave these observed maximum list lengths:
-
-| CEK fuel | Generated length guard | Maximum covered length |
-|---:|---:|---:|
-| 250 | `length < 7` | 6 |
-| 500 | `length < 17` | 16 |
-| 600 | `length < 20` | 19 |
-| 625 | `length < 21` | 20 |
-
-These values apply only to the predicate's scans. They do not certify the
-production validator. A full CEK-625 WSC compilation was stopped after 5m53s
-at about 9.37 GiB RSS before it produced an SMT query, so whole-program
-20-element timeout coverage has not been established.
-
-## Why the broad WSC query remains slow
-
-The native recursive definitions are small compared with the final CEK outcome
-assertion. Symbolic `Data` decoding creates many success/error alternatives in
-non-recursive code before Z3 sees the query.
-
-Measured diagnostics at CEK fuel 250:
-
-| Query representation | SMT-LIB | Compiler/extension | Z3 result |
-|---|---:|---:|---:|
-| Constraint-based recursive `DataList`, validator only | 82.1 MB | 77.8 s | timeout at 90 s |
-| Same formula with schema bounds reduced to 1/2/2 | 82.1 MB | already compiled | timeout at 90 s |
-| Constructor-visible lists, lengths independently `0..20` | 49.8 MB | 42.5 s | timeout at 90 s |
-
-Reducing only the schema cardinalities did not help, so the blocker is not Z3
-enumerating all `21^3` length triples. It is the large symbolic decoder/outcome
-relation that Z3 must simplify before it can construct an accepting model.
-
-Byte-range validation was disabled only for the broad diagnostic queries. This
-is a domain over-approximation: `unsat` remains sound for real ByteStrings, but
-a `sat` model must be range-checked or replayed.
-
-## Runnable fixture-free shape partition
-
-`ledger-shape-partition` is a fast existential benchmark. It fixes only the
-outer Ledger/WSC constructor partition and the cardinalities to one input, two
-reference inputs, and two outputs. It does not read a CBOR fixture. Hashes,
-credentials, policy IDs, token names, quantities, indices, and other scalar
-leaves remain independent SMT values. Byte sequences are checked element by
-element and bounded to 64 bytes.
-
-Run production-script acceptance:
-
-```sh
-CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
-  chez --script cip-143-prop/run-property.ss \
-  ledger-shape-partition native symbolic-token validator-only 250 5
-```
-
-Measured result:
+The no-fixture acceptance runner asks only:
 
 ```text
-recognized native recursion points: 6
-native UPLC groups/functions: 1/10
-compiler ms: 106
-SMT-LIB bytes: 165852
-solver ms: 576
-status: sat
+exists context : Data.
+  programmableLogicGlobal(protocolParamsCS, context) succeeds
 ```
 
-Run the production validator and requested negative-space predicate together:
+The input is one arbitrary SMT `Data`; there is no SMT-side ScriptContext shape,
+size, or byte-range assertion. The production UPLC performs whatever decoding
+is required for its accepting path.
 
-```sh
-CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
-  chez --script cip-143-prop/run-property.ss \
-  ledger-shape-partition native symbolic-token combined 250 5
-```
+Measured on the current unrolled compiler:
 
-Measured result:
+| CEK fuel | SMT-LIB | Z3 status | Interpretation |
+|---:|---:|---:|---|
+| 53 | 1,243 bytes | `unsat` | No accepting path completes this early. |
+| 54 | 5,424 bytes | `sat` | First observed completed accepting path. |
+| 60 | 6,659 bytes | `sat` | Default acceptance benchmark. |
+| 75 | 30,240 bytes | `sat` | More paths than acceptance synthesis needs. |
+| 125 | 216,090 bytes | `sat` in about 6.9 s | Much deeper than acceptance synthesis needs. |
+| 150 | 540,918 bytes | timeout at 30 s | Sharp solver-cost increase. |
+| 175 | 1,768,040 bytes | not needed | Formula growth dominates this existential. |
 
-```text
-recognized native recursion points: 8
-native UPLC groups/functions: 1/16
-compiler ms: 112
-SMT-LIB bytes: 478080
-solver ms: 1505
-status: sat
-observed_input_qty = 10
-observed_mint_qty = 18
-observed_output_qty = 28
-```
+At fuel 60, compilation took about 2 ms and the single Z3 process returned a
+model in about 10 ms. `validate-z3-data-model.ss` recovered that `Data` value
+and the real CEK evaluator returned `unit`, confirming that it is an actual
+passing context rather than an SMT-only artifact.
 
-The quantities satisfy selected-asset conservation (`10 + 18 = 28`) and refute
-the unrestricted claim `output <= input`. This agrees with the separately
-replayed upstream positive-mint context. Positive minting must be excluded or
-accounted for if the intended theorem is expected to be `unsat`.
+These measurements calibrate existential acceptance only. The complete
+programmable-token negative-space predicate can require deeper scans and must
+choose fuel from its own replay and timeout-coverage results.
 
-The shape partition is not a proof over all transaction cardinalities up to 20.
-It is useful for acceptance synthesis, counterexample discovery, regression,
-and profiling. A universal bounded proof would require either a tractable
-single upper-bound query or exhaustive shape/cardinality partitions, followed
-by the timeout-coverage check above.
+## Formula growth and prelude selection
 
-## Solver-output optimization
+Unrolling avoids solver-controlled UPLC recursion but duplicates distinct
+recursive paths as fuel increases. Identity-based DAG rendering shares exact
+compiler expression nodes; it cannot merge parameterized instances whose
+operands differ.
 
-The CIP-143 runner now asks Z3 for only the token name and observed quantities
-after a `sat` result. Printing a complete model for hundreds of irrelevant
-symbolic leaves was much slower than satisfiability itself. Status is still
-checked in a separate strict solver invocation before witness values are
-requested.
+Prelude demand analysis now visits each shared expression once. The previous
+100,000-visit fallback could emit every helper family after repeatedly visiting
+the same DAG nodes. It also seeds demand from declaration sorts, so a statically
+false query with a `Data` declaration still includes the required datatype.
+
+The reachable symbolic `dropList` is unrolled directly. Its counter remains one
+SMT term compared with successive literal offsets, rather than a chain of
+symbolic subtractions. ByteString and String literals use flat n-ary sequence
+concatenations instead of nested binary prefixes.
+
+The emitted prelude may contain `define-fun-rec` helpers for unrelated atomic
+builtin semantics such as ByteString ordering. CIP-153 Value validation,
+lookup, union, containment, and insertion are now finite compiler expansions;
+the generated WSC queries contain no recursive `value_*` definitions or calls.
+
+## Value-unrolling experiment
+
+The full one-`Data` coverage query was measured at validator/context/property
+fuel `100/160/90`:
+
+| Value frontier | SMT-LIB | Compile | Z3 result (20 s) | Interpretation |
+|---:|---:|---:|---|---|
+| 1 | 776,597 bytes | 0.43 s | `unsat` in 0.8 s | Not a proof: context frontier is `sat`. |
+| 2 | 1,191,553 bytes | 0.74 s | timeout | Context frontier is still `sat`. |
+| 5 | 3,774,808 bytes | 2.13 s | timeout | Larger finite Value coverage, solver undecided. |
+| 20 | 44,281,687 bytes | 47.0 s | timeout | Direct nested-map expansion is too large. |
+
+At frontier 1, the separate context-timeout query is 533,701 bytes and returns
+`sat` with positive Boolean phase selection. The WSC runner consequently prints
+`INCONCLUSIVE -- a context check can reach the fuel frontier` instead of
+misreporting the fast main-query `unsat` as a theorem.

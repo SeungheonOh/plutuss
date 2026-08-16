@@ -14,7 +14,7 @@
    smt-normalize-flat-query
    ;; symbolic declarations
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-   symbolic-data symbolic-data-shaped symbolic-data-list
+   symbolic-data symbolic-arbitrary-data symbolic-data-shaped symbolic-data-list
    symbolic-bounded-bytes symbolic-bounded-data symbolic-bounded-data-list
    symbolic-data-composed
    symbolic-data-pair-list
@@ -53,6 +53,8 @@
    compile-assertions-satisfiable-checked
    compile-assertion-queries-checked compile-uplc-query-checked
    compile-uplc-query-queries-checked
+   current-value-builtin-unroll-limit
+   current-value-token-unroll-limit
    ;; convenience compilation accepting closed named DSL terms
    smt-compile smt-compile-succeeds smt-compile-bool-true
    smt-compile-bool-equal smt-compile-int-equal smt-compile-error
@@ -78,6 +80,7 @@
           (plutuss smt solver)
           (plutuss smt compiler declarations)
           (plutuss smt compiler value)
+          (plutuss smt compiler evaluation)
           (plutuss smt compiler query)
           (plutuss smt compiler validation)
           (plutuss smt compiler checked))

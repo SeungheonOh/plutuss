@@ -59,7 +59,6 @@
           (plutuss smt compiler value)
           (plutuss smt compiler declarations)
           (plutuss smt compiler evaluation)
-          (plutuss smt compiler closure)
           (plutuss smt compiler prelude))
 
   ;;; ---- Observable CEK result expectations -----------------------------
@@ -568,15 +567,14 @@
      (immutable definitions compiled-assertion-set-definitions)
      (immutable next-prefix compiled-assertion-set-next-prefix)))
 
-  ;; Prefer whole-program closure conversion.  It emits every lambda/delay
-  ;; once and represents all higher-order control flow with finite compiler
-  ;; code IDs.  Unsupported corners fall back atomically to the established
-  ;; syntactic native-recursion/bounded evaluator.
+  ;; Recursion is deliberately reduced by the ordinary fueled symbolic
+  ;; evaluator.  The resulting query contains the fully unrolled UPLC outcome
+  ;; expression and no generated recursive function definitions.
   (define (evaluate/automatic prefix fuel environment term)
-    (or (symbolic-evaluate/closure-converted
-         prefix fuel environment term)
-        (symbolic-evaluate/automatic-recursion
-         prefix fuel environment term)))
+    (make-automatic-evaluation
+     (call-with-smt-expression-sharing
+      (lambda () (symbolic-evaluate fuel environment term)))
+     '() #f))
 
   (define (compile-assertions/automatic declarations assertions start-prefix)
     (let ((environment (declarations->environment declarations)))
@@ -612,6 +610,24 @@
                     (else '())))
                 definitions)))
 
+  (define (declaration-prelude-expressions declarations)
+    ;; Declarations with no domain assumptions still require their SMT sort
+    ;; declarations.  Seed demand analysis from the semantic sort so a query
+    ;; such as `(declare-const x Data) (assert false)` cannot omit the Data
+    ;; datatype prelude merely because the assertion never inspects x.
+    (filter-map
+     (lambda (declaration)
+       (case (declaration-semantic-sort
+              (symbolic-declaration-sort declaration))
+         ((bytes) (smt-sym "(as seq.empty Bytes)"))
+         ((string) (smt-sym "(as seq.empty UString)"))
+         ((data) (smt-data-lit '(I 0)))
+         ((data-list) (smt-data-list-lit '()))
+         ((data-pair-list) (smt-data-pair-list-lit '()))
+         ((val) (smt-app "VUnit" '()))
+         (else #f)))
+     declarations))
+
   ;; This is syntax, not an opaque renderer fragment.
   (define (fresh-z3-query-tactic-form)
     (list 'or-else
@@ -634,6 +650,7 @@
           ;; prelude slicing.
           (prelude-expressions
            (append
+            (declaration-prelude-expressions declarations)
             (apply append
                    (map symbolic-declaration-assumptions declarations))
             (grouped-assertions assertions)

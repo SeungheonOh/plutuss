@@ -10,7 +10,7 @@
    symbolic-declaration-value symbolic-declaration-assumptions
    symbolic-declaration-with-assumptions
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-   symbolic-data symbolic-data-shaped symbolic-data-list
+   symbolic-data symbolic-arbitrary-data symbolic-data-shaped symbolic-data-list
    symbolic-bounded-bytes symbolic-bounded-data symbolic-bounded-data-list
    symbolic-data-composed
    symbolic-data-pair-list
@@ -48,6 +48,7 @@
      ((bounded-sort? sort 'bounded-data 3) 'data)
      ((bounded-sort? sort 'bounded-data-list 4) 'data-list)
      ((eq? sort 'composed-data) 'data)
+     ((eq? sort 'arbitrary-data) 'data)
      (else sort)))
 
   (define (symbolic-declaration-with-assumptions declaration extra)
@@ -91,6 +92,17 @@
        name 'data
        (sym-value-constant (sym-constant-data (smt-sym name)))
        (list (smt-app "data_valid" (list (smt-sym name)))))))
+
+  ;; Deliberately over-approximated SMT Data.  Unlike `symbolic-data`, this
+  ;; declaration carries no recursive validity or byte-range assumption.  It
+  ;; is useful when the UPLC program itself is the parser/shape checker and a
+  ;; caller explicitly wants malformed encodings included in the search.
+  (define (symbolic-arbitrary-data external-name)
+    (let ((name (smt-sanitize external-name)))
+      (make-symbolic-declaration
+       name 'arbitrary-data
+       (sym-value-constant (sym-constant-data (smt-sym name)))
+       '())))
 
   ;; Declare a Data input whose outer/schema shape is known to the compiler
   ;; while all leaves referenced by EXPRESSION remain symbolic declarations.
@@ -241,6 +253,12 @@
        (let ((expression (vector-ref (vector-ref value 1) 1)))
          (and (not (equal? expression (smt-sym name)))
               (list (smt-eq (smt-sym name) expression))))))
+     ((eq? sort 'arbitrary-data)
+      (and
+       (eq? (sym-value-tag value) 'constant)
+       (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+       (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))
+       '()))
      (else
       (case sort
       ((int)
@@ -323,6 +341,13 @@
           (loop-declarations
            (cdr remaining)
            (fold-left
-            (lambda (result expression) (cons (smt-assert expression) result))
+            (lambda (result expression)
+              ;; Callers often assemble optional declaration refinements with
+              ;; `smt-true`.  They remain part of the checked declaration
+              ;; record, but emitting `(assert true)` only adds a command for
+              ;; Z3 to parse and immediately discard.
+              (if (smt-true? expression)
+                  result
+                  (cons (smt-assert expression) result)))
             commands
             (symbolic-declaration-assumptions (car remaining))))))))

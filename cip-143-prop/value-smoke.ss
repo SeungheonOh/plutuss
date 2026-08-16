@@ -2,6 +2,9 @@
 (import (chezscheme)
         (plutuss builtins)
         (plutuss smt compiler)
+        (plutuss smt syntax)
+        (prefix (plutuss smt compiler checked) checked:)
+        (prefix (plutuss smt compiler evaluation) evaluation:)
         (prefix (plutuss smt compiler query) query:)
         (prefix (plutuss smt compiler declarations) declaration:)
         (prefix (plutuss smt compiler validation) validation:))
@@ -88,8 +91,8 @@
   (builtin-call
    "lookupCoin"
    (list (vector 'con (cons 'bytestring currency))
-         ;; Keep the token name symbolic so this exercises the SMT recursive
-         ;; lookup, rather than the executable evaluator's ground fast path.
+         ;; Keep the token name symbolic so this exercises the bounded SMT
+         ;; lookup DAG, rather than the executable evaluator's ground path.
          (smt-parameter 1)
          (builtin-call
           "unValueData"
@@ -101,5 +104,114 @@
   (error 'value-smoke "compiler rejected lookupCoin"))
 (let ((result (solve-compiled-query lookup-compiled)))
   (display "Value lookup status: ")
+  (write (and result (z3-result-status result)))
+  (newline))
+
+;; Keep the Data symbolic in compiler IR while fixing its solver value.  This
+;; gives a small semantic check of every bounded Value map operation without
+;; accidentally taking the exact-ground builtin bridge.
+(define (fixed-data-declaration name datum)
+  (let ((declaration (symbolic-data name)))
+    (symbolic-declaration-with-assumptions
+     declaration
+     (list
+      (smt-eq
+       (smt-sym (symbolic-declaration-name declaration))
+       (smt-data-lit datum))))))
+
+(define (singleton-value-data quantity)
+  (list 'Map
+        (list
+         (cons (list 'B currency)
+               (list 'Map
+                     (list
+                      (cons (list 'B token) (list 'I quantity))))))))
+
+(define fixed-left (fixed-data-declaration "fixed_left" (singleton-value-data 7)))
+(define fixed-right (fixed-data-declaration "fixed_right" (singleton-value-data -2)))
+(define left-value (builtin-call "unValueData" (list (smt-parameter 1))))
+(define right-value (builtin-call "unValueData" (list (smt-parameter 2))))
+(define union-lookup
+  (builtin-call
+   "lookupCoin"
+   (list
+    (vector 'con (cons 'bytestring currency))
+    (vector 'con (cons 'bytestring token))
+    (builtin-call "unionValue" (list left-value right-value)))))
+(define union-compiled
+  (parameterize ((evaluation:current-value-builtin-unroll-limit 1))
+    (smt-compile-int-equal
+     200 (list fixed-left fixed-right) union-lookup 5)))
+(let ((result (and union-compiled (solve-compiled-query union-compiled))))
+  (display "Value union status: ")
+  (write (and result (z3-result-status result)))
+  (newline))
+
+(define fixed-contained
+  (fixed-data-declaration "fixed_contained" (singleton-value-data 5)))
+(define contains-term
+  (builtin-call
+   "valueContains"
+   (list
+    (builtin-call "unValueData" (list (smt-parameter 1)))
+    (builtin-call "unValueData" (list (smt-parameter 2))))))
+(define contains-compiled
+  (parameterize ((evaluation:current-value-builtin-unroll-limit 1))
+    (smt-compile-bool-true
+     200 (list fixed-left fixed-contained) contains-term)))
+(let ((result
+       (and contains-compiled (solve-compiled-query contains-compiled))))
+  (display "Value contains status: ")
+  (write (and result (z3-result-status result)))
+  (newline))
+
+(define insert-lookup
+  (builtin-call
+   "lookupCoin"
+   (list
+    (vector 'con (cons 'bytestring currency))
+    (vector 'con (cons 'bytestring token))
+    (builtin-call
+     "insertCoin"
+     (list
+      (vector 'con (cons 'bytestring currency))
+      (vector 'con (cons 'bytestring token))
+      (vector 'con (cons 'integer 9))
+      (builtin-call "unValueData" (list (smt-parameter 1))))))))
+(define insert-compiled
+  (parameterize ((evaluation:current-value-builtin-unroll-limit 1))
+    (smt-compile-int-equal 200 (list fixed-left) insert-lookup 9)))
+(let ((result (and insert-compiled (solve-compiled-query insert-compiled))))
+  (display "Value insert status: ")
+  (write (and result (z3-result-status result)))
+  (newline))
+
+;; The timeout query is intentionally separate from the ordinary result
+;; query.  With a zero Value frontier, an arbitrary non-empty map can reach
+;; timeout.  A one-entry lookup at frontier one cannot.
+(define timeout-frontier
+  (parameterize ((evaluation:current-value-builtin-unroll-limit 0))
+    (checked:compile-unresolved-with-assertions-diagnostic
+     200
+     (list (symbolic-data "value_data_frontier"))
+     '()
+     (smt-normalize-term roundtrip))))
+(let ((result
+       (and timeout-frontier (solve-compiled-query timeout-frontier))))
+  (display "Value zero-frontier timeout status: ")
+  (write (and result (z3-result-status result)))
+  (newline))
+
+(define completed-lookup-frontier
+  (parameterize ((evaluation:current-value-builtin-unroll-limit 1))
+    (checked:compile-unresolved-with-assertions-diagnostic
+     200
+     (list (symbolic-bytes "lookup_token"))
+     '()
+     (smt-normalize-term lookup))))
+(let ((result
+       (and completed-lookup-frontier
+            (solve-compiled-query completed-lookup-frontier))))
+  (display "Value one-entry lookup timeout status: ")
   (write (and result (z3-result-status result)))
   (newline))

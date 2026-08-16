@@ -23,6 +23,7 @@
     '(bytes-core
       string-core
       datatype-core
+      crypto-defaults
       integer-division-support
       bytes-validation
       string-validation
@@ -67,9 +68,8 @@
   (define section-command-keys
     '((bytes-core Bytes)
       (string-core UString)
-      (datatype-core
-       G1 G2 MlResult g1_default g2_default ml_default
-       datatype-declaration)
+      (datatype-core G1 G2 MlResult datatype-declaration)
+      (crypto-defaults g1_default g2_default ml_default)
       (integer-division-support same_sign abs_int)
       (bytes-validation
        bytes_valid_at bytes_valid bytes_valid_bounded_at bytes_valid_bounded)
@@ -85,7 +85,8 @@
        value_token_nonnegative value_outer_nonnegative value_token_lookup
        value_outer_lookup value_token_contains value_outer_contains
        value_contains_data value_token_put value_outer_put value_insert_data)
-      (list vlist_length dlist_length vlist_drop dlist_drop vlist_index)
+      (list vlist_length dlist_length vlist_drop dlist_drop vlist_index
+       dplist_length dplist_drop vlist_pair_data vlist_to_dplist)
       (utf8
        utf8_cont valid_utf8_at valid_utf8 utf8_encode_scalar
        uplc_encodeUtf8_at uplc_encodeUtf8 utf8_decode_scalar utf8_width
@@ -110,8 +111,7 @@
        uplc_expModInteger)
       (native-recursion
        native-recursion-datatype native_fuel_vlist native_fuel_dlist
-       native_fuel_dplist dplist_length dplist_drop vlist_pair_data
-       vlist_to_dplist)))
+       native_fuel_dplist)))
 
   (define (prelude-form-key form)
     (unless (and (list? form) (pair? form) (symbol? (car form)))
@@ -208,7 +208,8 @@
   (define private-compiler-core-prelude-forms
     (append (private-prelude-section-forms 'bytes-core)
             (private-prelude-section-forms 'string-core)
-            (private-prelude-section-forms 'datatype-core)))
+            (private-prelude-section-forms 'datatype-core)
+            (private-prelude-section-forms 'crypto-defaults)))
 
   (define (fresh-core-prelude-forms)
     (copy-prelude-datum private-compiler-core-prelude-forms))
@@ -258,7 +259,11 @@
 
   (define list-names
     '("vlist_length" "dlist_length" "vlist_drop" "dlist_drop"
-      "vlist_index"))
+      "vlist_index" "dplist_length" "dplist_drop" "vlist_pair_data"
+      "vlist_to_dplist"))
+
+  (define (list-need name)
+    (and (string-member? name list-names) (string->symbol name)))
 
   (define value-names
     '("value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
@@ -313,15 +318,16 @@
        "dpValue" "dpTail" "unVInt" "unVBytes" "unVString" "unVBool"
        "unVList" "unVDataList" "unVPairDataList" "vfst" "vsnd" "pdfst"
        "pdsnd" "unVData" "unVArray" "unVG1" "unVG2" "unVMlResult"
-       "vConstrTag" "vConstrFields" "vhead" "vtail" "g1_default"
-       "g2_default" "ml_default")))
+       "vConstrTag" "vConstrFields" "vhead" "vtail")))
+
+  (define crypto-default-names
+    '("g1_default" "g2_default" "ml_default"))
 
   (define native-recursion-names
     (append
      native-recursion-constructors
      '("nativeValue" "nativeFuelPred" "native_fuel_vlist"
-       "native_fuel_dlist" "native_fuel_dplist" "dplist_length"
-       "dplist_drop" "vlist_pair_data" "vlist_to_dplist")))
+       "native_fuel_dlist" "native_fuel_dplist")))
 
   (define coreless-names
     '("not" "and" "or" "=>" "=" "+" "-" "*" "div" "mod"
@@ -329,7 +335,8 @@
       "seq.extract"))
 
   (define all-needs
-    '(bytes-core string-core full-core bytes-validation string-validation
+    '(bytes-core string-core full-core crypto-defaults
+      bytes-validation string-validation
       data-validation data-bounds
       integer-division bytes-ordering list utf8
       value advanced-bytes exp-mod native-recursion))
@@ -374,8 +381,8 @@
       '(integer-division))
      ((string-member? name bytes-ordering-names)
       '(bytes-core bytes-ordering))
-     ((string-member? name list-names)
-      '(full-core list))
+     ((list-need name)
+      => (lambda (need) (list 'full-core need)))
      ((string-member? name value-names)
       '(bytes-core full-core bytes-ordering value))
      ((string-member? name utf8-names)
@@ -391,10 +398,30 @@
           (string-prefix? "$u$" name)
           (string-prefix? "$rec$" name))
       '())
+     ((string-member? name crypto-default-names)
+      '(full-core crypto-defaults))
      ((or (string-member? name datatype-core-names)
           (datatype-tester-name? name))
       '(full-core))
      (else all-needs)))
+
+  (define (needs-of-symbol-name name)
+    ;; An application head names an operation and must fail closed when it is
+    ;; unknown.  A bare symbol, however, is normally a user declaration or a
+    ;; let-bound variable and has no prelude dependency of its own.  Treating
+    ;; every such variable as an unknown operation caused every non-ground
+    ;; query to select the full prelude.
+    (cond
+     ((string-member? name crypto-default-names)
+      '(full-core crypto-defaults))
+     ((or (string-member? name native-recursion-constructors)
+          (native-recursion-tester-name? name))
+      '(full-core native-recursion))
+     ((or (string-member? name datatype-core-names)
+          (string-member? name datatype-constructors)
+          (datatype-tester-name? name))
+      '(full-core))
+     (else '())))
 
   (define (direct-needs expression)
     (unless (smt-expr? expression)
@@ -406,7 +433,7 @@
        (let ((name (vector-ref expression 1)))
          (cond ((string=? name "(as seq.empty Bytes)") '(bytes-core))
                ((string=? name "(as seq.empty UString)") '(string-core))
-               (else (needs-of-name name)))))
+               (else (needs-of-symbol-name name)))))
       ((app) (needs-of-name (vector-ref expression 1)))
       ((bytes) '(bytes-core))
       ((string) '(string-core))
@@ -426,20 +453,34 @@
       (else '())))
 
   (define (compiler-prelude-needs expressions)
-    (let scan ((fuel 100000) (work expressions) (needs '()))
-      (cond ((null? work) needs)
-            ((= fuel 0) all-needs)
-            (else
-             (let ((expression (car work)))
-               (scan (- fuel 1)
-                     (append (expression-children expression) (cdr work))
-                     (needs-union needs (direct-needs expression))))))))
+    ;; Compiler expressions are DAGs.  Counting every incoming edge as a new
+    ;; visit made large, heavily shared queries exhaust the old 100000-step
+    ;; fallback and conservatively select the entire prelude.  Besides being
+    ;; needlessly expensive, that pulled native-recursion and unrelated
+    ;; builtin definitions into otherwise fully unrolled queries.
+    ;;
+    ;; Visit each expression node once.  The identity table also makes this
+    ;; traversal terminate defensively if malformed internal IR contains a
+    ;; cycle; checked input validation remains responsible for rejecting such
+    ;; IR before this compiler-only pass.
+    (let ((visited (make-eq-hashtable)))
+      (let scan ((work expressions) (needs '()))
+        (cond
+         ((null? work) needs)
+         ((hashtable-ref visited (car work) #f)
+          (scan (cdr work) needs))
+         (else
+          (let ((expression (car work)))
+            (hashtable-set! visited expression #t)
+            (scan (append (expression-children expression) (cdr work))
+                  (needs-union needs (direct-needs expression)))))))))
 
   (define (section-needed? needs section)
     (case section
       ((bytes-core) (or (memq 'bytes-core needs) (memq 'full-core needs)))
       ((string-core) (or (memq 'string-core needs) (memq 'full-core needs)))
       ((datatype-core) (memq 'full-core needs))
+      ((crypto-defaults) (memq 'crypto-defaults needs))
       ((integer-division-support integer-division-body)
        (memq 'integer-division needs))
       ((bytes-validation) (memq 'bytes-validation needs))
@@ -448,7 +489,11 @@
       ((data-bounds) (memq 'data-bounds needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
       ((value) (memq 'value needs))
-      ((list) (memq 'list needs))
+      ((list)
+       (or (memq 'list needs)
+           (exists (lambda (name)
+                     (memq (string->symbol name) needs))
+                   list-names)))
       ((utf8) (memq 'utf8 needs))
       ((advanced-bytes) (memq 'advanced-bytes needs))
       ((exp-mod) (memq 'exp-mod needs))
@@ -464,7 +509,15 @@
          (if (section-needed? needs section)
              (append forms
                      (copy-prelude-datum
-                      (private-prelude-section-forms section)))
+                      (let ((section-forms
+                             (private-prelude-section-forms section)))
+                        (if (and (eq? section 'list)
+                                 (not (memq 'list needs)))
+                            (filter
+                             (lambda (form)
+                               (memq (prelude-form-key form) needs))
+                             section-forms)
+                            section-forms))))
              forms))
        '() private-compiler-prelude-section-order)))
 

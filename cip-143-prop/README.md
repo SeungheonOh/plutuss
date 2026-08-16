@@ -5,8 +5,10 @@ This directory exercises the production `programmableLogicGlobal` UPLC from
 experiment, not a full CIP-143 proof or a replacement for ledger validation.
 
 See [FUEL-AND-COVERAGE.md](FUEL-AND-COVERAGE.md) for the precise meaning of
-CEK fuel, native recursive definitions, timeout outcomes, and the additional
-coverage query required before treating a bounded `unsat` as a complete proof.
+CEK fuel, symbolic unrolling, timeout outcomes, and the additional coverage
+query required before treating a bounded `unsat` as a complete proof.
+See [SMT-SIZE-AUDIT.md](SMT-SIZE-AUDIT.md) for a measured breakdown of the
+explicit-asset query, the removed duplication, and the remaining solver cost.
 
 ## Pinned input
 
@@ -52,6 +54,35 @@ the mint quantity under the same `(currency symbol, token name)`. Collection
 lengths are never used as token amounts. In `ledger-symbolic-context`, the
 three transaction collections are independently capped at 20 cells by static
 SMT schema fuel. This bound is independent of CEK-fuel semantics.
+
+## Explicit-asset withdrawal-validator query
+
+`run-explicit-asset-property.ss` declares one arbitrary `Data` context plus
+symbolic `policyId` and `tokenName`. It executes only the production
+`programmableLogicGlobal` withdrawal-zero validator. No other transaction
+script is loaded or run.
+
+The UPLC predicate mirrors production's transfer- and mint-proof walks in
+lockstep and requires coherent membership for every occurrence of the selected
+policy. This rejects contradictory reference-input sets that are structurally
+well formed but cannot represent one reachable linked-list state. It then asks
+for the counterexample `inputAtBase + signedMint > outputAtBase`.
+
+The default solver query uses a guarded, sound over-approximation of the finite
+ByteString observations. On Z3 4.13.3 it returns `unsat` in about 22 seconds at
+validator/ledger/property fuel `100/160/100` and Value frontier `2 x 1`:
+
+```sh
+CIP143_VALUE_TOKEN_UNROLL_LIMIT=1 \
+CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+chez --script cip-143-prop/run-explicit-asset-property.ss \
+  100 60 160 100 80 100 2
+```
+
+This is a bounded UNSAT result. `CIP143_FUEL_DIAGNOSTIC=1` finds a satisfiable
+Ledger-check timeout frontier because transaction collections have no explicit
+cardinality bound. See `SMT-SIZE-AUDIT.md` for the exact obligation, abstraction
+argument, sizes, timings, and coverage limitation.
 
 ## One-Data, UPLC-owned domain experiment
 
@@ -108,58 +139,42 @@ CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 The first argument is CEK compiler fuel and the second is Z3's timeout in
 seconds. `split` is retained as a diagnostic third argument; it compiles the
 same three UPLC observations independently in one SMT query, but duplicates
-substantial outcome syntax.
+substantial outcome syntax. Arguments four and five independently select the
+context and property fuels. Argument six selects the symbolic CIP-153 Value
+map unroll limit (default 20).
 
-## Whole-program closure backend
+For the exact counterexample layout plus explicit fuel classification:
 
-The checked compiler now tries a whole-program backend before its established
-syntactic-recursion/bounded fallback. It assigns stable code IDs to normalized
-UPLC lambdas and delays, closure-converts free variables into explicit `Val`
-arguments, and represents runtime closures with compiler-private negative
-constructor tags. A conservative fixed-point analysis follows functions through
-applications, builtin control flow, lists, pairs, arrays, and UPLC constructors.
-Each distinct finite target set shares one apply/force dispatcher.
-
-Every code body is emitted once. The compiler builds the generated call graph,
-partitions it into strongly connected components, and emits dependency-ordered
-components: acyclic singleton components use `define-fun`, while cyclic
-components use `define-funs-rec`. The existing conservative pfix detector is
-retained as an optimization: the 17 proven `pfix`, `pfixInline`, or
-`pfixHoisted` instances in this query become direct curried recursive closure
-states. Unrecognized higher-order recursion remains valid input to the general
-closure dispatcher, so syntactic pfix recognition is not required for
-correctness.
-
-Measured primary run at fuel 250 with the exact single-symbol formula above:
-
-```text
-ground positive-mint fixture: context valid, property holds, WSC succeeds
-ground output=3 mutation: property violation detected
-recognized recursion points: context 6, property 6, validator 5 (17 total)
-closure-converted source: 351 lambdas, 206 delays, 29 builtins
-shared finite dispatchers: 321
-native SMT functions / definition groups: 924 / 400
-acyclic functions / cyclic SCC functions: 381 / 543 (19 SCCs)
-compile time: 3.957 s
-SMT-LIB: 2,235,128 bytes
-Z3: timeout after 30 s (no sat/unsat result)
-Z3 peak RSS: 755,796 KiB
+```sh
+CIP143_FUEL_DIAGNOSTIC=1 \
+  CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-uplc-property.ss \
+  100 20 coverage 160 90 1
 ```
 
-The previous syntactic-recursion backend produced 67,475,934 bytes in 49.009
-seconds for the same fuel-250 query. Closure conversion therefore confirms the
-formula-size and compilation-speed part of the hypothesis: output is about
-30.2 times smaller and compilation about 12.4 times faster. It does **not**
-confirm that SMT-LIB recursive definitions alone make Z3 prove this property.
-Z3's recursive-function support unfolds equations; it does not synthesize the
-induction invariant needed for this arbitrary recursive `Data` search.
+The ordinary query and timeout-frontier query are distinct solver questions.
+`UNSAT` for the former is reported as a proof only if every relevant frontier
+query is also `UNSAT`; a satisfiable frontier is reported as `INCONCLUSIVE`.
 
-Two context-insensitive higher-order SCCs still dominate the output: 307
-functions / 1,014,495 bytes and 192 functions / 735,764 bytes. A bounded
-call-site-cloning experiment was rejected because its overflow context joined
-those cycles into one 713-function SCC and increased output to 3,295,832 bytes.
-Breaking these SCCs safely requires selective polyvariant specialization or a
-Horn-clause/inductive backend, not more textual common-subexpression removal.
+## Symbolically unrolled backend
+
+The production compiler sends every UPLC lambda, delay, force, application,
+and fixpoint combinator through the ordinary fuel-bounded symbolic CEK
+evaluator. It emits no `$rec$` functions and no
+`NativeRecResult`/`NativeFuel` datatype. UPLC recursion is expanded into
+guarded SMT expressions and shared by the DAG renderer.
+
+Symbolic CIP-153 Value builtins follow the same finite policy. Their canonical
+map validation, lookup, union, containment, and insertion are unrolled by the
+compiler and emit explicit timeout paths. Generated WSC SMT contains no
+recursive `value_*` helper. The Value frontier is deliberately separate from
+CEK fuel because direct nested-map expansion grows quickly.
+
+Prelude demand analysis is sharing-aware. Previously, revisiting the same DAG
+nodes exhausted a 100,000-visit fallback and pulled every helper family into a
+query, including unrelated UTF-8, advanced-byte, bounded-Data, and native
+recursion support. The current scan visits each expression node once and seeds
+demand from declaration sorts.
 
 ### Pure existential validator acceptance
 
@@ -170,24 +185,18 @@ exists context : Data.
   programmableLogicGlobal(protocolParamsCS, context) succeeds
 ```
 
-It declares only `context`, removes the generic `data_valid` assertion, adds no
-fixture or ScriptContext/WSC shape condition, executes one plain `check-sat`,
-and requests that same `Data` value in the same Z3 process. At compiler fuel
-250 it compiled in 1.70 seconds to 1,128,928 bytes and 538 generated functions,
-but both the default solver and a success-biased phase-selection run timed out
-after 300 seconds. A four-worker run also timed out after 180 seconds.
+`run-exists-context.ss` declares only an arbitrary `context`, adds no fixture or
+ScriptContext/WSC shape condition, executes one `check-sat`, and requests the
+same `Data` model in that Z3 process. At fuel 60 the unrolled query is 6,659
+bytes, compiles in about 2 ms, and returns `sat` in about 10 ms on the
+development machine. The recovered model replays to `unit` in the real CEK
+evaluator. The first accepting frontier currently appears at fuel 54 (5,424
+bytes); fuel 53 is `unsat` only because no accepting path completes within that
+smaller frontier.
 
-This is a model-discovery failure, not evidence that the query is unsatisfiable
-or that fuel excludes every success. Compiling the known passing positive-mint
-context through the same backend is `sat` at fuel 150 and `unsat` at fuel 149;
-the unconstrained one-symbol query nevertheless timed out after 300 seconds at
-fuel 150. No symbolic ScriptContext witness was generated.
-
-This implementation therefore demonstrates the requested one-symbol UPLC
-integration but does **not** prove the WSC property: the run still did not
-return `unsat`. Fuel 250 also retains the coverage limitation documented in
-`FUEL-AND-COVERAGE.md`; even a future `unsat` property result needs a matching
-timeout-reachability result before it is a complete theorem.
+This acceptance result does not prove the programmable-token property. That
+requires the larger negative-space UPLC predicate and a separate demonstration
+that no relevant path remains in the timeout frontier.
 
 The satisfiability query is the negation of the requested relation:
 
@@ -325,8 +334,9 @@ This mode uses the transfer-relevant Ledger constructor variants rather than
 enumerating every constructor of every Ledger sum type, so it remains a
 diagnostic subdomain and cannot establish a universal `unsat` result by itself.
 It tests the production validator over transaction lists of up to 20 elements
-while excluding unrelated malformed Ledger envelopes. With CEK fuel 250, the
-bounded predicate without the production validator produced:
+while excluding unrelated malformed Ledger envelopes. The following numbers
+are retained only as historical measurements from the removed native-recursion
+backend; they do not describe the current compiler:
 
 ```text
 recognized UPLC recursion points: 2
@@ -453,47 +463,29 @@ and the coverage obligations are in
 Focused smoke commands:
 
 ```sh
-CHEZSCHEMELIBDIRS=src chez --script example-smt-native-recursion.ss
+CIP143_SMT_OUT=/tmp/wsc-exists.smt2 \
+  CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
+  chez --script cip-143-prop/run-exists-context.ss 60
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib chez --script cip-143-prop/value-smoke.ss
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib chez --script cip-143-prop/predicate-smoke.ss
 ```
 
-## Native-recursion interpretation
+## Unrolling interpretation
 
-The pinned production artifact contains four direct Plutarch `pfix` shapes.
-Nested discovery turns them into six native bindings, including the helper
-scans inside an outer fixed point. The property adds its own recursive
-input/output quantity scans, all discovered automatically. It emits no
-input/output/reference-input length scans in the Ledger-shaped mode.
-
-Native lowering emits each selected body once, using `define-fun` for acyclic
-components and `define-funs-rec` for actual call-graph cycles. It still
-preserves Plutuss's public finite CEK-fuel contract: generic functions receive
-decreasing integer fuel and structural list functions receive `NativeFuel`.
-This is native SMT recursion for sharing and solver-controlled unfolding, not
-an unbounded least-fixpoint or induction proof.
-
-Z3 unfolds recursive definitions incrementally using iterative deepening and
-does not infer induction. Native lowering should therefore reduce compiler
-expansion and SMT size for suitable structural recursion, but faster solving is
-an empirical result rather than a general guarantee. See the
-[Z3 recursive-functions guide](https://microsoft.github.io/z3guide/docs/logic/Recursive%20Functions/).
+The pinned artifact contains several Plutarch fixpoints, but production
+compilation does not need to recognize their syntax. The symbolic evaluator
+executes ordinary self-application and consumes fuel until a branch completes
+or reaches the timeout frontier. The emitted query therefore contains no
+native UPLC recursive definitions. Higher fuel covers longer executions but
+can increase the assertion rapidly: the acceptance query grows from 6.7 KB at
+fuel 60 to 540,918 bytes at fuel 150 and 1,768,040 bytes at fuel 175.
 
 ## Measured result
 
 The requested unrestricted theorem cannot produce `unsat`: authorized positive
 minting gives a counterexample. A ground run of the complete production
 validator and negative predicate over the pinned upstream positive-mint context
-returned:
-
-```text
-recognized native recursion points: 11
-compiler ms: 49
-native UPLC groups/functions: 1/25
-SMT-LIB bytes: 363514
-solver ms: 60
-status: sat
-```
+returns `sat`.
 
 The actual selected quantities are input 1, mint 1, and output 2. They satisfy
 selected-asset conservation (`1 + 1 = 2`), the full production withdrawal
@@ -502,19 +494,11 @@ three quantities and the token name symbolic also returned `sat`, with one
 model choosing input 12, mint 9, and output 21.
 
 The positive-mint context's collection lengths are all within the fixture-free
-query's `0..20` bounds, so enlarging the domain to arbitrary symbolic
-collections cannot turn this satisfiable subset into an `unsat` universal
-proof. The exact arbitrary-context combined query did compile all 11 recursion
-points to 25 native functions, but its non-recursive symbolic decoder produced
-89,348,937 bytes of SMT-LIB in 64.294 seconds. The overall run hit its
-120-second cap during Z3 solving at about 4.37 GB RSS. That timeout does not
-affect the concrete counterexample or make the universal property plausible.
-
-The current broad Ledger-domain predicate is 347,715 bytes and finds `sat` in
-about 0.31 seconds of solver time after dropping byte guards and requesting only selected
-witness values. The production validator itself remains the barrier: its
-constraint-based acceptance query is 82.1 MB and timed out after 90 seconds
-even when the three schema recursion bounds were reduced to 1/2/2.
+query's earlier `0..20` bounds, so enlarging that domain cannot turn the known
+satisfiable subset into an `unsat` universal proof. The full one-Data unrolled
+property query still needs a fresh bounded run and timeout-frontier analysis;
+the fast existential acceptance result above establishes only that Z3 can now
+construct and replay a passing symbolic context.
 
 The fixture-free `ledger-shape-partition` benchmark makes the outer WSC/Ledger
 constructor family compiler-visible while keeping scalar leaves symbolic and

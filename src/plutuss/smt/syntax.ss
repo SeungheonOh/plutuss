@@ -588,6 +588,20 @@
      ((member constructor '("NativeFuelZ" "NativeFuelS")) 'native-fuel)
      (else #f)))
 
+  (define (constructor-family-members family)
+    (case family
+      ((data) '("DConstr" "DMap" "DList" "DI" "DB"))
+      ((data-list) '("DNil" "DCons"))
+      ((data-pair-list) '("DPNil" "DPCons"))
+      ((val-list) '("VNil" "VCons"))
+      ((val)
+       '("VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
+         "VDataList" "VPairDataList" "VPair" "VPairData" "VData"
+         "VArray" "VG1" "VG2" "VMlResult" "VConstr"))
+      ((native-result) '("NativeOk" "NativeError" "NativeTimeout"))
+      ((native-fuel) '("NativeFuelZ" "NativeFuelS"))
+      (else '())))
+
   (define (smt-is-ctor constructor expression)
     (let ((known (literal-constructor expression)))
       (if (and known
@@ -708,6 +722,291 @@
   (define (smart-same? left right)
     (or (eq? left right) (smt-same? 256 left right)))
 
+  ;; Datatype testers form exact, exhaustive partitions. Symbolic evaluation
+  ;; of polymorphic UPLC case builtins naturally produces Boolean joins such
+  ;; as
+  ;;
+  ;;   is-DConstr(d) || is-DMap(d) || is-DList(d) || is-DI(d) || is-DB(d)
+  ;;
+  ;; and the same partition under a common path guard. Leaving those joins in
+  ;; the final query makes Z3 repeatedly rediscover a fact already stated by
+  ;; the datatype declaration. The compact records below recognize only pure
+  ;; tester disjunctions (optionally conjoined with one identical guard), so
+  ;; this does not perform untyped propositional guessing.
+  (define all-constructor-families
+    '(data data-list data-pair-list val-list val native-result native-fuel))
+
+  (define (constructor-tester-info expression)
+    (and (smt-expr? expression)
+         (eq? (smt-expr-tag expression) 'app)
+         (= (length (vector-ref expression 2)) 1)
+         (let ((head (vector-ref expression 1)))
+           (let find-family ((families all-constructor-families))
+             (and
+              (pair? families)
+              (let* ((family (car families))
+                     (constructor
+                      (find
+                       (lambda (candidate)
+                         (string=?
+                          head
+                          (string-append "(_ is " candidate ")")))
+                       (constructor-family-members family))))
+                (if constructor
+                    (vector family
+                            (car (vector-ref expression 2))
+                            (list constructor))
+                    (find-family (cdr families)))))))))
+
+  (define (constructor-name-union left right)
+    (fold-left
+     (lambda (result constructor)
+       (if (member constructor result) result
+           (append result (list constructor))))
+     left right))
+
+  (define (merge-constructor-cover left right)
+    (and left right
+         (eq? (vector-ref left 0) (vector-ref right 0))
+         (smart-same? (vector-ref left 1) (vector-ref right 1))
+         (vector
+          (vector-ref left 0)
+          (vector-ref left 1)
+          (constructor-name-union
+           (vector-ref left 2) (vector-ref right 2)))))
+
+  (define (constructor-cover-info expression)
+    (or
+     (constructor-tester-info expression)
+     (and
+      (exact-app? expression "or" 2)
+      (let ((arguments (vector-ref expression 2)))
+        (merge-constructor-cover
+         (constructor-cover-info (car arguments))
+         (constructor-cover-info (cadr arguments)))))))
+
+  ;; #(guard family subject constructors)
+  (define (guarded-constructor-cover-info expression)
+    (let ((pure (constructor-cover-info expression)))
+      (if pure
+          (vector smt-true
+                  (vector-ref pure 0)
+                  (vector-ref pure 1)
+                  (vector-ref pure 2))
+          (cond
+           ((exact-app? expression "and" 2)
+            (let* ((arguments (vector-ref expression 2))
+                   (left-cover (constructor-cover-info (car arguments)))
+                   (right-cover (constructor-cover-info (cadr arguments))))
+              (cond
+               ((and left-cover (not right-cover))
+                (vector
+                 (cadr arguments)
+                 (vector-ref left-cover 0)
+                 (vector-ref left-cover 1)
+                 (vector-ref left-cover 2)))
+               ((and right-cover (not left-cover))
+                (vector
+                 (car arguments)
+                 (vector-ref right-cover 0)
+                 (vector-ref right-cover 1)
+                 (vector-ref right-cover 2)))
+               (else #f))))
+           ((exact-app? expression "or" 2)
+            (let* ((arguments (vector-ref expression 2))
+                   (left (guarded-constructor-cover-info (car arguments)))
+                   (right (guarded-constructor-cover-info (cadr arguments))))
+              (and left right
+                   (smart-same? (vector-ref left 0) (vector-ref right 0))
+                   (eq? (vector-ref left 1) (vector-ref right 1))
+                   (smart-same? (vector-ref left 2) (vector-ref right 2))
+                   (vector
+                    (vector-ref left 0)
+                    (vector-ref left 1)
+                    (vector-ref left 2)
+                    (constructor-name-union
+                     (vector-ref left 3) (vector-ref right 3))))))
+           (else #f)))))
+
+  (define (constructor-cover-complete? family constructors)
+    (let ((members (constructor-family-members family)))
+      (and (pair? members)
+           (for-all (lambda (constructor)
+                      (member constructor constructors))
+                    members))))
+
+  (define (constructor-or-simplification left right)
+    (let ((combined
+           (guarded-constructor-cover-info (smt-or left right))))
+      (and combined
+           (constructor-cover-complete?
+            (vector-ref combined 1) (vector-ref combined 3))
+           (vector-ref combined 0))))
+
+  (define (positive-constructor-fact expression)
+    (or
+     (constructor-tester-info expression)
+     (and
+      (exact-app? expression "and" 2)
+      (let ((arguments (vector-ref expression 2)))
+        (or (positive-constructor-fact (car arguments))
+            (positive-constructor-fact (cadr arguments)))))))
+
+  ;; Simplify a Boolean expression under one constructor fact entailed by a
+  ;; sibling conjunction. Distinct testers of one datatype are disjoint, so a
+  ;; fact such as `is-DList(d)` immediately discharges guards like
+  ;; `not (path && is-DConstr(d))`. This is the other large pattern produced by
+  ;; chooseData after its exhaustive success paths have been compacted.
+  (define (simplify-under-constructor fact expression)
+    (let ((cache (make-eq-hashtable))
+          (missing (list 'simplify-under-constructor-missing)))
+      (define (simplify current)
+        (let ((cached (hashtable-ref cache current missing)))
+          (if (not (eq? cached missing))
+              cached
+              (let* ((tester (constructor-tester-info current))
+                     (result
+                      (cond
+                       ((and tester
+                             (eq? (vector-ref tester 0)
+                                  (vector-ref fact 0))
+                             (smart-same? (vector-ref tester 1)
+                                          (vector-ref fact 1)))
+                        (smt-bool
+                         (string=? (car (vector-ref tester 2))
+                                   (car (vector-ref fact 2)))))
+                       ((exact-app? current "not" 1)
+                        (let* ((argument (car (vector-ref current 2)))
+                               (next (simplify argument)))
+                          (if (eq? next argument) current
+                              (smt-smart-not next))))
+                       ((exact-app? current "and" 2)
+                        (let* ((arguments (vector-ref current 2))
+                               (left (car arguments))
+                               (right (cadr arguments))
+                               (next-left (simplify left))
+                               (next-right (simplify right)))
+                          (if (and (eq? next-left left)
+                                   (eq? next-right right))
+                              current
+                              (smt-smart-and next-left next-right))))
+                       ((exact-app? current "or" 2)
+                        (let* ((arguments (vector-ref current 2))
+                               (left (car arguments))
+                               (right (cadr arguments))
+                               (next-left (simplify left))
+                               (next-right (simplify right)))
+                          (if (and (eq? next-left left)
+                                   (eq? next-right right))
+                              current
+                              (smt-smart-or next-left next-right))))
+                       (else current))))
+                (hashtable-set! cache current result)
+                result))))
+      (simplify expression)))
+
+  (define (constructor-and-simplification left right)
+    (let ((left-fact (positive-constructor-fact left))
+          (right-fact (positive-constructor-fact right)))
+      (cond
+       (left-fact
+        (let ((simplified (simplify-under-constructor left-fact right)))
+          (and (not (eq? simplified right))
+               (smt-smart-and left simplified))))
+       (right-fact
+        (let ((simplified (simplify-under-constructor right-fact left)))
+          (and (not (eq? simplified left))
+               (smt-smart-and simplified right))))
+       (else #f))))
+
+  ;; chooseData error propagation commonly produces a conjunction such as
+  ;;
+  ;;   not (g and is-DConstr(d))
+  ;;   and not (g and is-DMap(d))
+  ;;   and not (g and is-DList(d))
+  ;;   and not (g and is-DI(d))
+  ;;
+  ;; Since Data constructors are exhaustive, this is exactly
+  ;; `not g or is-DB(d)`.  Recognize the same typed partition for every SMT
+  ;; datatype family.  The guard and tested subject must be identical; no
+  ;; propositional or untyped inference is involved.
+  ;; Result shape: #(guard family subject excluded-constructors).
+  (define (guarded-negative-constructor-info expression)
+    (and
+     (exact-app? expression "not" 1)
+     (let ((inner (car (vector-ref expression 2))))
+       (or
+        (let ((tester (constructor-tester-info inner)))
+          (and tester
+               (vector smt-true
+                       (vector-ref tester 0)
+                       (vector-ref tester 1)
+                       (vector-ref tester 2))))
+        (and
+         (exact-app? inner "and" 2)
+         (let* ((arguments (vector-ref inner 2))
+                (left (car arguments))
+                (right (cadr arguments))
+                (left-tester (constructor-tester-info left))
+                (right-tester (constructor-tester-info right)))
+           (cond
+            ((and left-tester (not right-tester))
+             (vector right
+                     (vector-ref left-tester 0)
+                     (vector-ref left-tester 1)
+                     (vector-ref left-tester 2)))
+            ((and right-tester (not left-tester))
+             (vector left
+                     (vector-ref right-tester 0)
+                     (vector-ref right-tester 1)
+                     (vector-ref right-tester 2)))
+            (else #f))))))))
+
+  (define (merge-guarded-negative-covers left right)
+    (and left right
+         (smart-same? (vector-ref left 0) (vector-ref right 0))
+         (eq? (vector-ref left 1) (vector-ref right 1))
+         (smart-same? (vector-ref left 2) (vector-ref right 2))
+         (vector
+          (vector-ref left 0)
+          (vector-ref left 1)
+          (vector-ref left 2)
+          (constructor-name-union
+           (vector-ref left 3) (vector-ref right 3)))))
+
+  (define (guarded-negative-constructor-cover-info expression)
+    (or
+     (guarded-negative-constructor-info expression)
+     (and
+      (exact-app? expression "and" 2)
+      (let ((arguments (vector-ref expression 2)))
+        (merge-guarded-negative-covers
+         (guarded-negative-constructor-cover-info (car arguments))
+         (guarded-negative-constructor-cover-info (cadr arguments)))))))
+
+  (define (guarded-negative-and-simplification left right)
+    (let ((combined
+           (guarded-negative-constructor-cover-info
+            (smt-and left right))))
+      (and
+       combined
+       (let* ((family (vector-ref combined 1))
+              (members (constructor-family-members family))
+              (excluded (vector-ref combined 3))
+              (missing
+               (filter (lambda (constructor)
+                         (not (member constructor excluded)))
+                       members)))
+         (cond
+          ((null? missing)
+           (smt-smart-not (vector-ref combined 0)))
+          ((null? (cdr missing))
+           (smt-smart-or
+            (smt-smart-not (vector-ref combined 0))
+            (smt-is-ctor
+             (car missing) (vector-ref combined 2))))
+          (else #f))))))
+
   (define (smart-complements? left right)
     (or (and (exact-app? left "not" 1)
              (smart-same? (car (vector-ref left 2)) right))
@@ -724,6 +1023,10 @@
           ((smt-true? right) left)
           ((smart-same? left right) left)
           ((smart-complements? left right) smt-false)
+          ((guarded-negative-and-simplification left right)
+           => (lambda (result) result))
+          ((constructor-and-simplification left right)
+           => (lambda (result) result))
           ((let ((parts (binary-arguments right "or")))
              (and parts
                   (cond
@@ -745,6 +1048,7 @@
           ((smt-false? right) left)
           ((smart-same? left right) left)
           ((smart-complements? left right) smt-true)
+          ((constructor-or-simplification left right) => (lambda (result) result))
           ((let ((parts (binary-arguments right "and")))
              (and parts
                   (cond
@@ -910,11 +1214,20 @@
         (number->string value)))
 
   (define (render-sequence elements render-element sort)
-    (fold-left
-     (lambda (result element)
-       (string-append "(seq.++ " result " " (render-element element) ")"))
-     (string-append "(as seq.empty " sort ")")
-     elements))
+    (let ((rendered (map render-element elements)))
+      (cond
+       ((null? rendered) (string-append "(as seq.empty " sort ")"))
+       ((null? (cdr rendered)) (car rendered))
+       (else
+        ;; `seq.++` is left-associative in SMT-LIB.  Rendering one n-ary
+        ;; application avoids a deeply nested prefix for every byte/string
+        ;; literal while denoting the same sequence.
+        (string-append
+         "(seq.++ "
+         (fold-left
+          (lambda (result element) (string-append result " " element))
+          (car rendered) (cdr rendered))
+         ")")))))
 
   (define (render-byte byte)
     (string-append "(seq.unit " (number->string byte) ")"))
