@@ -16,7 +16,7 @@
   (length (compiler-prelude-forms-for-assertions expressions)))
 
 (check-equal 'full-prelude-count
-             (length compiler-full-prelude-forms) 85)
+             (length compiler-full-prelude-forms) 92)
 (check-equal 'core-prelude-count
              (length compiler-core-prelude-forms) 9)
 (check-equal 'empty-prelude (prelude-count '()) 0)
@@ -26,16 +26,16 @@
               (symbolic-declaration-assumptions (symbolic-integer "x"))) 0)
 (check-equal 'bytes-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-bytes "x"))) 3)
+              (symbolic-declaration-assumptions (symbolic-bytes "x"))) 5)
 (check-equal 'string-validation-prelude
              (prelude-count
               (symbolic-declaration-assumptions (symbolic-string "x"))) 4)
 (check-equal 'data-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-data "x"))) 15)
+              (symbolic-declaration-assumptions (symbolic-data "x"))) 14)
 (check-equal 'value-validation-prelude
              (prelude-count
-              (symbolic-declaration-assumptions (symbolic-value "x"))) 15)
+              (symbolic-declaration-assumptions (symbolic-value "x"))) 14)
 (check-equal 'bytes-literal-prelude
              (prelude-count (list (smt-bytes (bytevector 1)))) 1)
 (check-equal 'string-literal-prelude
@@ -52,7 +52,7 @@
 (check-equal 'list-prelude
              (prelude-count
               (list (smt-app "vlist_length"
-                             (list (smt-app "VNil" '()))))) 14)
+                             (list (smt-app "VNil" '()))))) 7)
 (check-equal 'utf8-prelude
              (prelude-count
               (list (smt-app "uplc_encodeUtf8"
@@ -60,7 +60,7 @@
 (check-equal 'advanced-bytes-prelude
              (prelude-count
               (list (smt-app "uplc_countSetBits"
-                             (list (smt-bytes (bytevector 1)))))) 47)
+                             (list (smt-bytes (bytevector 1)))))) 44)
 (check-equal 'exp-mod-prelude
              (prelude-count
               (list (smt-app "uplc_expModInteger"
@@ -68,14 +68,14 @@
                                    (smt-int 5))))) 8)
 (check-equal 'known-datatype-prelude
              (prelude-count
-              (list (smt-app "VInt" (list (smt-int 1))))) 9)
+              (list (smt-app "VInt" (list (smt-int 1))))) 6)
 (check-equal 'known-tester-prelude
              (prelude-count
               (list (smt-is-ctor
-                     "VInt" (smt-app "VInt" (list (smt-int 1)))))) 9)
+                     "VInt" (smt-sym "$u$120")))) 6)
 (check-equal 'unknown-helper-conservative-full-prelude
              (prelude-count
-              (list (smt-app "future_unregistered_helper" '()))) 85)
+              (list (smt-app "future_unregistered_helper" '()))) 92)
 
 (define (status-script declarations formula)
   (make-smt-command-script
@@ -136,7 +136,7 @@
 
 ;;; Pointer-sharing renderer equivalence and generated-name collision.
 (define collision-shared
-  (smt-add (smt-sym "moist.dag.0") (smt-sym "|moist.dag.1|")))
+  (smt-add (smt-sym "$0") (smt-sym "$1")))
 (define collision-expression
   (smt-eq collision-shared collision-shared))
 (define shared-integer
@@ -168,8 +168,8 @@
 (define dag-cases
   (list
    (list "collision"
-         (list (smt-declare-const "moist.dag.0" 'int)
-               (smt-declare-const "|moist.dag.1|" 'int))
+         (list (smt-declare-const "$0" 'int)
+               (smt-declare-const "$1" 'int))
          collision-expression)
    (list "integer" '() shared-integer)
    (list "bytes" '() shared-bytes)
@@ -180,7 +180,7 @@
 (check-equal 'collision-binding-count
              (smt-dag-render-bindings collision-rendered) 1)
 (check-true 'collision-fresh-name
-            (string-prefix? "(let ((|moist.dag.2|"
+            (string-prefix? "(let (($2"
                             (smt-dag-render-text collision-rendered)))
 
 (define (dag-equivalence-script declarations expression)

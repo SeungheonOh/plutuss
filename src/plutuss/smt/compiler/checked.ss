@@ -16,6 +16,7 @@
    compile-uplc-query-checked compile-uplc-query-queries-checked
    compile-uplc-query-unresolved-diagnostic
    compile-uplc-query-unresolved-queries-diagnostic
+   compile-unresolved-with-assertions-diagnostic
    compile-asserted-term-checked compile-asserted-term-queries-checked
    compile-result-program-checked compile-result-satisfies-checked
    compile-result-program-with-assertions-checked
@@ -54,17 +55,42 @@
      (immutable target compiled-assertion-target)))
 
   (define (deep-copy datum)
-    (cond
-     ((vector? datum)
-      (list->vector (map deep-copy (vector->list datum))))
-     ((pair? datum) (cons (deep-copy (car datum)) (deep-copy (cdr datum))))
-     ((bytevector? datum)
-      (let* ((length (bytevector-length datum))
-             (copy (make-bytevector length)))
-        (bytevector-copy! datum 0 copy 0 length)
-        copy))
-     ((string? datum) (string-copy datum))
-     (else datum)))
+    ;; Preserve compiler-created DAG sharing while breaking every alias to
+    ;; caller-owned mutable data.  Losing sharing here made repeated recursive
+    ;; calls expand independently before the DAG-aware renderer could recover
+    ;; them.
+    (let ((copies (make-eq-hashtable)))
+      (define (copy current)
+        (cond
+         ((vector? current)
+          (or (hashtable-ref copies current #f)
+              (let* ((length (vector-length current))
+                     (result (make-vector length)))
+                (hashtable-set! copies current result)
+                (do ((index 0 (+ index 1))) ((= index length) result)
+                  (vector-set! result index
+                               (copy (vector-ref current index)))))))
+         ((pair? current)
+          (or (hashtable-ref copies current #f)
+              (let ((result (cons #f #f)))
+                (hashtable-set! copies current result)
+                (set-car! result (copy (car current)))
+                (set-cdr! result (copy (cdr current)))
+                result)))
+         ((bytevector? current)
+          (or (hashtable-ref copies current #f)
+              (let* ((length (bytevector-length current))
+                     (result (make-bytevector length)))
+                (hashtable-set! copies current result)
+                (bytevector-copy! current 0 result 0 length)
+                result)))
+         ((string? current)
+          (or (hashtable-ref copies current #f)
+              (let ((result (string-copy current)))
+                (hashtable-set! copies current result)
+                result)))
+         (else current)))
+      (copy datum)))
 
   (define (compiled-query-smtlib compiled)
     (and (compiled-smt-query? compiled)
@@ -201,8 +227,8 @@
              (asserted-term-assertions (uplc-query-source query))
              (uplc-query-target query))))))
 
-  ;; These two entry points are intentionally not re-exported by the public
-  ;; `(plutuss smt compiler)` facade.  Their SAT result means a conservative
+  ;; These diagnostic entry points are intentionally not re-exported by the
+  ;; public `(plutuss smt compiler)` facade. Their SAT result means a conservative
   ;; symbolic frontier, not a CEK evaluation result.  The refinement backend
   ;; uses them only to force an `inconclusive` status.
   (define (compile-uplc-query-unresolved-diagnostic fuel declarations query)
@@ -220,6 +246,23 @@
               fuel declarations
               (asserted-term-assertions (uplc-query-source query))
               (uplc-query-target query)))))))
+
+  ;; Internal diagnostic companion to `compile-with-assertions-checked`.
+  ;; SAT means that the target evaluation can reach a compiler timeout after
+  ;; all supplied assertions have completed successfully.  It is deliberately
+  ;; named and exported only by this low-level checked module: callers must not
+  ;; interpret SAT as a CEK result or as a property counterexample.
+  (define (compile-unresolved-with-assertions-diagnostic
+           fuel declarations assertions term)
+    (attempt
+     (lambda ()
+       (and
+        (exact-nonnegative-integer? fuel)
+        (input-with-assertions-accepted? declarations assertions term)
+        (seal-output
+         declarations
+         (script-for-unresolved-with-assertions
+          fuel declarations assertions term))))))
 
   (define (compile-uplc-query-unresolved-queries-diagnostic
            fuel declarations query)

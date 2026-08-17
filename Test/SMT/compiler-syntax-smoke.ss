@@ -12,7 +12,7 @@
 (check 'negative-integer (smt-render-expr (smt-int -7)) "(- 7)")
 (check 'unicode-string
        (smt-render-expr (smt-string "A"))
-       "(seq.++ (as seq.empty UString) (seq.unit 65))")
+       "(seq.unit 65)")
 (check 'neutral-add
        (smt-int-add (smt-int 0) (smt-sym "$u$120"))
        (smt-sym "$u$120"))

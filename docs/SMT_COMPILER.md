@@ -10,7 +10,8 @@ The public workflow is:
 ```text
 UPLC DSL term + symbolic declarations + UPLC assertions/query plan
     -> named/de Bruijn normalization
-    -> checked symbolic evaluation
+    -> fuel-bounded symbolic evaluation
+       (including symbolic unrolling of UPLC fixpoint combinators)
     -> guarded success/error/unresolved outcomes
     -> observable-result condition
     -> structural SMT command tree
@@ -160,42 +161,35 @@ needs the `force` nodes required by UPLC. Partial builtin applications, delays,
 closures, applications, `constr`, and `case` are evaluated according to their
 UPLC structure.
 
-### Text/DSL versus Flat constant provenance
+### Typed constant normalization
 
-Choose the normalization entry point that matches the term's origin. The
-repository's conventional constant representation stores only
-`(BuiltinType . value)`, but text UPLC and Flat decoding do not always choose
-the same runtime constant constructor for that type and value:
+The repository's conventional constant representation stores
+`(BuiltinType . value)`. That recursive BuiltinType is authoritative: text/DSL
+terms and Flat-decoded terms normalize to the same exact compiler constant.
+Internal Data-list and pair-Data constructors are canonical compact encodings
+of `(list data)` and `(pair data data)`; they do not change which well-typed
+polymorphic or Data builtin may consume the value.
 
-- Text parsing and `(plutuss dsl)` specialize `(list data)` as a Data-list
-  constant and `(pair data data)` as a pair-Data constant.
-- Flat decoding represents every list as a generic constant list and every
-  pair as a generic pair, recursively, including those Data-typed cases.
-
-That distinction is observable to list, pair, and Data builtins. Therefore,
-use `smt-normalize-term`/`smt-normalize-text-term` and `smt-compile-*` only for
-text or DSL terms. Use `smt-normalize-flat-term` or `smt-compile-flat-*` for the
-term returned as the second value by `flat-decode-program`, or for a term from
-another Flat decoder. Do not pass a Flat-decoded term through the default text
-API.
-
-Normalization converts every conventional source constant to the compiler's
-exact recursive constant IR before checked evaluation. A direct checked call
-accepts exact constants and raw constants whose origin is recursively
-unambiguous. It rejects an ambiguous raw list/pair rather than guessing whether
-it came from text or Flat.
+Normalization converts every conventional source constant to exact recursive
+constant IR before checked evaluation. Generic lists and arrays retain their
+element type explicitly, including when empty, and generic pairs retain the
+types of both components recursively. Malformed or heterogeneous constants are
+rejected at the checked boundary instead of having a type inferred from their
+contents. If a genuinely arbitrary symbolic `Val` reaches a type-sensitive
+builtin without compiler-derived type evidence, that path is reported as
+unresolved rather than guessed to succeed or fail.
 
 `smt-normalize-assertion`, `smt-normalize-query`, `smt-compile-query`, and the
 facade's `solve-uplc-query` use text/DSL semantics. Their Flat counterparts are
 `smt-normalize-flat-assertion`, `smt-normalize-flat-query`,
 `smt-compile-flat-query`, and `solve-flat-uplc-query`. A whole-query Flat
-normalizer applies Flat semantics to its source, assertions, target arguments,
-and result consumers. For a query that deliberately mixes origins, normalize
-each term with its matching term-level adapter before assembling the query;
-already-exact constants are preserved by later normalization.
+normalizer covers its source, assertions, target arguments, and result
+consumers. The text and Flat entry points are retained as explicit provenance
+boundaries, but agree on every valid typed constant; already-exact constants
+are preserved by later normalization.
 
-An adapter that already knows the runtime constructor can bypass the lossy
-typed payload. Import `(plutuss smt syntax)`, build a recursive value with
+Code that already has normalized compiler IR can import `(plutuss smt syntax)`
+and build a recursive value with
 `exact-const-integer`, `exact-const-bytes`, `exact-const-string`,
 `exact-const-unit`, `exact-const-bool`, `exact-const-list`,
 `exact-const-data-list`, `exact-const-pair-data-list`, `exact-const-pair`,
@@ -204,6 +198,10 @@ it in the ordinary term node `(vector 'con exact-constant)`. The checked
 compiler validates that recursive IR directly. The G1/G2/ml exact constructors
 exist for representation completeness, but their operations remain outside
 the supported builtin policy.
+
+`exact-const-list` and `exact-const-array` take `(element-type values)`. Their
+recursive BuiltinType is retained even for an empty container, so later
+polymorphic builtin checks cannot infer a false type from contents alone.
 
 ## Symbolic declarations
 
@@ -217,6 +215,10 @@ constants. The facade exports these constructors:
 | `(symbolic-bytes name)` | `Bytes` | ByteString constant | `bytes_valid` |
 | `(symbolic-string name)` | `UString` | String constant | `ustring_valid` |
 | `(symbolic-data name)` | `Data` | Data constant | `data_valid` |
+| `(symbolic-arbitrary-data name)` | `Data` | Over-approximated Data constant | None |
+| `(symbolic-data-shaped name expression)` | `Data` | Data constant represented by a structural SMT `Data` expression | equality to `expression` and `data_valid` |
+| `(symbolic-data-list name)` | `DataList` | UPLC `List Data` constant | `dlist_valid` |
+| `(symbolic-data-pair-list name)` | `DataPairList` | UPLC `List (Pair Data Data)` constant | `dplist_valid` |
 | `(symbolic-value name)` | `Val` | Any modeled first-order CEK value | `val_valid` |
 | `(symbolic-constructor-tag name)` | `Int` | A constructor with that symbolic tag and no fields | tag is nonnegative |
 | `(symbolic-constructor-tag name fields)` | `Int` | A constructor with that symbolic tag and fixed symbolic-value fields | tag is nonnegative |
@@ -240,6 +242,20 @@ field lists is an advanced lower-level use of `(plutuss smt compiler value)`.
 `symbolic-value` is useful when the input may have several first-order runtime
 shapes, such as an integer, list, pair, data value, array, or constructor. It
 does not turn closures or delayed computations into first-order SMT data.
+
+`symbolic-arbitrary-data` deliberately omits recursive validity and ByteString
+element-range guards. Use it only when the UPLC program is intended to perform
+the relevant decoding itself. It is an over-approximation: an `unsat` result
+still applies to the real Data subset, but a `sat` witness must be range-checked
+or replayed before it is treated as a real UPLC input.
+
+`symbolic-data-shaped` is intended for schema-known values such as a Plutus
+`ScriptContext`: callers construct its fixed `DConstr`/`DList`/`DMap` shell
+with the structural expressions from `(plutuss smt syntax)`, while leaves and
+recursive collections remain separate declarations. The checked boundary
+requires the expression to be total, well-sorted, renderer-safe, and tied to
+the declared `Data` constant by the generated equality. It cannot be used to
+inject raw SMT text or bypass recursive `Data` validity.
 
 ### Additional declaration assumptions
 
@@ -646,9 +662,10 @@ when source normalization is desired. The lower-level
 
 ## Supported builtins
 
-The checked compiler accepts 65 builtin names. Every accepted builtin has both
-a literal/static evaluation path and a symbolic lowering path where its
-arguments can contain symbolic expressions.
+The checked compiler accepts 71 builtin names. The original 65 have both a
+literal/static evaluation path and a symbolic lowering path. The six CIP-153
+Value builtins use the same exact structural lowering for literal and symbolic
+arguments.
 
 Integer:
 
@@ -705,14 +722,26 @@ List/array conversion and access:
 dropList indexArray lengthOfArray listToArray
 ```
 
+CIP-153 Value operations:
+
+```text
+insertCoin lookupCoin unionValue valueContains valueData unValueData
+```
+
+These operations use a canonical `Data`-map encoding in the symbolic IR. Map
+validation, lookup, union, containment, and insertion are expanded into a
+finite, non-recursive SMT expression DAG. The default map frontier is 20 and
+can be changed with `current-value-builtin-unroll-limit`. Reaching a non-empty
+tail beyond that frontier is an explicit timeout outcome; malformed or
+non-canonical Value data and signed-128 overflow remain error outcomes.
+
 The checked boundary rejects every builtin outside that whitelist. In
 particular, the compiler does not currently support:
 
 - cryptographic hash and signature builtins;
 - BLS12-381 builtins;
 - `serialiseData`;
-- Value builtins: `insertCoin`, `lookupCoin`, `unionValue`, `valueContains`,
-  `valueData`, `unValueData`, and `scaleValue`.
+- `scaleValue`.
 
 Builtin names are case-sensitive. An unsupported builtin causes compilation to
 return `#f`; it is not encoded as an uninterpreted function.
@@ -728,6 +757,7 @@ The implementation is split by runtime responsibility:
 | `(plutuss smt compiler value)` | Symbolic UPLC values, typed projections, guarded outcomes, literal encoding, and list-length hints. |
 | `(plutuss smt compiler declarations)` | Symbolic input declarations and mandatory decoding assumptions. |
 | `(plutuss smt compiler evaluation)` | Fueled symbolic CEK evaluation and static/symbolic builtin dispatch. |
+| `(plutuss smt compiler recursion)` | Optional diagnostic analysis of Plutarch fixpoint shapes; production query compilation does not lower them to SMT recursive functions. |
 | `(plutuss smt compiler compaction)` | Join-point outcome compaction. |
 | `(plutuss smt compiler query)` | Expectations, UPLC assertions, source-rooted query plans, and structural script assembly. |
 | `(plutuss smt compiler prelude-forms)` | Fixed SMT prelude as Scheme S-expression trees. |
@@ -754,6 +784,49 @@ library, but the checked production boundary rejects raw text, comments,
 arbitrary declarations, and arbitrary solver-control commands. Public prelude
 accessors return fresh trees so caller mutation cannot change later compiler
 runs.
+
+### Fuel-bounded UPLC recursion
+
+Production query compilation does not closure-convert UPLC lambdas or emit
+them with `define-fun-rec`/`define-funs-rec`. Applications, delays, forces, and
+fixpoint combinators all go through the ordinary symbolic CEK evaluator. Each
+recursive call consumes semantic fuel and is expanded into the resulting
+guarded expression DAG.
+
+This keeps the emitted meaning operational and finite. A `sat` model identifies
+a real completed execution within the selected frontier. An `unsat` result says
+only that no matching completed execution exists within that frontier; timeout
+outcomes must be ruled out separately before interpreting it as an unbounded
+claim. Increasing fuel can grow formulas rapidly, so existential witness
+searches should use the smallest fuel that reaches and replays a complete
+accepting path.
+
+Symbolic `dropList` follows the same finite policy: the compiler emits a guarded
+list prefix and a timeout outcome beyond its structural frontier. Literal byte
+and string sequences are rendered with flat sequence concatenation instead of
+deeply nested binary syntax.
+
+The fixed SMT prelude still contains recursive definitions for the semantics of
+some atomic builtins, such as lexicographic ByteString comparison. Symbolic
+CIP-153 Value-map traversal is not among them: it uses the bounded lowering
+above. The source prelude retains the older Value helpers for compatibility,
+but builtin compilation no longer references or emits them.
+
+### Distinguishing proof from fuel exhaustion
+
+The compiler represents structural or CEK exhaustion as `outcome-timeout`,
+separately from both success and runtime error. The low-level checked module
+exposes `compile-unresolved-with-assertions-diagnostic` for tooling that must
+query that frontier. A satisfying diagnostic query means only “a timeout path
+is reachable after these assertions”; it is never a script result or a
+counterexample.
+
+For a negative-space proof, run the ordinary counterexample query and the
+corresponding timeout query over the same declarations, assertions, program,
+and fuel. Only `UNSAT` for both supports a proof interpretation. Ordinary
+query `UNSAT` plus frontier `SAT` is `INCONCLUSIVE` due to insufficient fuel;
+solver `unknown`/process timeout is separately `INCONCLUSIVE` because Z3 did
+not decide the formula.
 
 ## Optimizations
 
@@ -823,9 +896,11 @@ the value/Data datatypes, validity predicates, integer division, ByteString
 ordering, list helpers, UTF-8, advanced ByteString operations, and modular
 exponentiation.
 
-Unknown expression heads fail conservatively to the full prelude. The
-dependency scan also falls back to all sections after 100,000 visited nodes, so
-an optimization budget cannot produce an under-specified script.
+Unknown application heads fail conservatively to the full prelude. The
+dependency scan follows the compiler expression DAG by object identity, so a
+shared node is visited once and cycles terminate defensively. Declaration
+sorts seed the scan even when an assertion is statically false or never
+inspects its symbolic input.
 
 ### DAG-aware rendering
 

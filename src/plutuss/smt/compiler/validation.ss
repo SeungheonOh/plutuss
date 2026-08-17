@@ -103,7 +103,9 @@
       "complementByteString" "readBit" "writeBits" "replicateByte"
       "shiftByteString" "rotateByteString" "countSetBits"
       "findFirstSetBit" "expModInteger"
-      "dropList" "indexArray" "lengthOfArray" "listToArray"))
+      "dropList" "indexArray" "lengthOfArray" "listToArray"
+      "insertCoin" "lookupCoin" "unionValue" "valueContains" "valueData"
+      "unValueData"))
 
   (define (fresh-supported-builtin-names)
     (map string-copy private-supported-builtin-names))
@@ -184,25 +186,21 @@
     (and (> fuel 0) (pair? constant)
          (typed-value-valid-core? (- fuel 1) (car constant) (cdr constant))))
 
-  ;; A raw Plutuss constant carries a BuiltinType and value but not its input
-  ;; provenance.  Moist's text parser specializes exactly `(list data)` to
-  ;; ConstDataList and `(pair data data)` to PairData; Moist's Flat decoder
-  ;; produces ConstList and Pair for the same type/value shapes.  Other
-  ;; compound nodes are unambiguous only when all nested types are.
+  ;; A raw Plutuss constant carries both its BuiltinType and value.  That type
+  ;; determines all specialized runtime containers, including `(list data)`
+  ;; and `(pair data data)`, independently of whether the source was text or
+  ;; Flat.  Keep the recursive predicate as a compatibility boundary check.
   (define (source-type-origin-unambiguous-core? fuel type)
     (and
      (> fuel 0)
      (cond
       ((memq type '(integer bytestring string unit bool data g1 g2 ml)) #t)
       ((and (list? type) (= (length type) 2) (eq? (car type) 'list))
-       (and (not (eq? (cadr type) 'data))
-            (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))))
+       (source-type-origin-unambiguous-core? (- fuel 1) (cadr type)))
       ((and (list? type) (= (length type) 2) (eq? (car type) 'array))
        (source-type-origin-unambiguous-core? (- fuel 1) (cadr type)))
       ((and (list? type) (= (length type) 3) (eq? (car type) 'pair))
-       (and (not (and (eq? (cadr type) 'data)
-                      (eq? (caddr type) 'data)))
-            (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))
+       (and (source-type-origin-unambiguous-core? (- fuel 1) (cadr type))
             (source-type-origin-unambiguous-core? (- fuel 1) (caddr type))))
       (else #f))))
 
@@ -212,8 +210,9 @@
           (- fuel 1) (car constant))))
 
   ;; Exact constants are compiler IR used inside ValList literals.  Validate
-  ;; the constructor recursively instead of reinterpreting it through a UPLC
-  ;; source type; doing the latter would collapse observable CEK constructors.
+  ;; both their recursive representation and retained BuiltinType.  The
+  ;; specialized Data containers are canonical encodings of their generic
+  ;; UPLC types, while generic lists and arrays still need explicit metadata.
   (define (exact-constant-valid-core? fuel constant)
     (and (> fuel 0) (exact-const? constant)
          (case (exact-const-tag constant)
@@ -231,10 +230,15 @@
             (and (= (vector-length constant) 2)
                  (boolean? (vector-ref constant 1))))
            ((const-list array)
-            (and (= (vector-length constant) 2)
+            (and (= (vector-length constant) 3)
+                 (source-type-origin-unambiguous-core?
+                  (- fuel 1) (vector-ref constant 2))
                  (every?
                   (lambda (item)
-                    (exact-constant-valid-core? (- fuel 1) item))
+                    (and
+                     (exact-constant-valid-core? (- fuel 1) item)
+                     (equal? (exact-const-type item)
+                             (vector-ref constant 2))))
                   (vector-ref constant 1))))
            ((data-list)
             (and (= (vector-length constant) 2)
@@ -278,9 +282,9 @@
          #t))
 
   ;; Checked compiler terms use exact Const IR.  For compatibility, raw
-  ;; `(BuiltinType . value)` leaves and recursively unambiguous compounds are
-  ;; also accepted.  Ambiguous raw lists/pairs fail closed; callers must first
-  ;; select the text/DSL or Flat normalization boundary.
+  ;; `(BuiltinType . value)` leaves and recursively valid compounds are also
+  ;; accepted.  Text/DSL and Flat normalization preserve identical constant
+  ;; semantics.
   (define (compiler-constant-valid-core? fuel constant)
     (or (exact-constant-valid-core? fuel constant)
         (constant-origin-unambiguous-core? fuel constant)))
@@ -365,7 +369,8 @@
       "(_ is VArray)" "(_ is VG1)" "(_ is VG2)"
       "(_ is VMlResult)" "(_ is VConstr)" "(_ is VNil)"
       "(_ is VCons)"))
-  (define nullary-application-heads '("VUnit" "VNil" "DNil" "DPNil"))
+  (define nullary-application-heads
+    '("VUnit" "VNil" "DNil" "DPNil"))
   (define (application-head-renderer-safe? name)
     (or (simple-symbol-renderer-safe? name)
         (and (member name indexed-tester-heads) #t)))
@@ -374,7 +379,7 @@
         (member name '("(as seq.empty Bytes)" "(as seq.empty UString)"
                        "g1_default" "g2_default" "ml_default"))))
 
-  (define (expression-shape-valid-core? fuel expression)
+  (define (expression-shape-valid-core/raw? fuel expression)
     (and (> fuel 0) (vector? expression) (> (vector-length expression) 0)
          (case (vector-ref expression 0)
            ((sym)
@@ -429,9 +434,44 @@
                   (- fuel 1) (vector-ref expression 2))
                  (expression-shape-valid-core?
                   (- fuel 1) (vector-ref expression 3))))
+           ((let)
+            (and (= (vector-length expression) 4)
+                 (string? (vector-ref expression 1))
+                 (expression-shape-valid-core?
+                  (- fuel 1) (vector-ref expression 2))
+                 (expression-shape-valid-core?
+                  (- fuel 1) (vector-ref expression 3))))
            (else #f))))
 
-  (define (expression-renderer-safe-core? expression)
+  (define current-expression-shape-cache (make-parameter #f))
+  (define expression-shape-cache-missing
+    (list 'expression-shape-cache-missing))
+  (define (expression-shape-valid-core? fuel expression)
+    ;; Accepted generated expressions are immutable DAGs.  Shape validation
+    ;; must not treat sharing as duplication. Cache by both node identity and
+    ;; remaining validation fuel because the same node can occur at different
+    ;; depths and the depth limit is part of the checked boundary.
+    (let ((cache (current-expression-shape-cache)))
+      (if cache
+          (let* ((by-fuel
+                  (or (hashtable-ref cache expression #f)
+                      (let ((fresh (make-eqv-hashtable)))
+                        (hashtable-set! cache expression fresh)
+                        fresh)))
+                 (cached
+                  (hashtable-ref
+                   by-fuel fuel expression-shape-cache-missing)))
+            (if (not (eq? cached expression-shape-cache-missing))
+                cached
+                (let ((result
+                       (expression-shape-valid-core/raw? fuel expression)))
+                  (hashtable-set! by-fuel fuel result)
+                  result)))
+          (parameterize
+              ((current-expression-shape-cache (make-eq-hashtable)))
+            (expression-shape-valid-core? fuel expression)))))
+
+  (define (expression-renderer-safe-core/raw? expression)
     (case (smt-expr-tag expression)
       ((sym) (and (symbol-atom-renderer-safe? (vector-ref expression 1)) #t))
       ((int bytes data-lit data-list-lit data-pair-list-lit const-list-lit
@@ -447,7 +487,30 @@
        (and (expression-renderer-safe-core? (vector-ref expression 1))
             (expression-renderer-safe-core? (vector-ref expression 2))
             (expression-renderer-safe-core? (vector-ref expression 3))))
+      ((let)
+       (and (declaration-name-renderer-safe? (vector-ref expression 1))
+            (expression-renderer-safe-core? (vector-ref expression 2))
+            (expression-renderer-safe-core? (vector-ref expression 3))))
       (else #f)))
+
+  (define current-expression-renderer-cache (make-parameter #f))
+  (define expression-renderer-cache-missing
+    (list 'expression-renderer-cache-missing))
+  (define (expression-renderer-safe-core? expression)
+    (let ((cache (current-expression-renderer-cache)))
+      (if cache
+          (let ((cached
+                 (hashtable-ref
+                  cache expression expression-renderer-cache-missing)))
+            (if (not (eq? cached expression-renderer-cache-missing))
+                cached
+                (let ((result
+                       (expression-renderer-safe-core/raw? expression)))
+                  (hashtable-set! cache expression result)
+                  result)))
+          (parameterize
+              ((current-expression-renderer-cache (make-eq-hashtable)))
+            (expression-renderer-safe-core? expression)))))
 
   (define (expression-renderer-safe? expression)
     (and (datum-acyclic? expression)
@@ -497,11 +560,16 @@
       ("uplc_tdiv" (int int) int) ("uplc_tmod" (int int) int)
       ("uplc_div" (int int) int) ("uplc_mod" (int int) int)
       ("bytes_lt" (bytes bytes) bool) ("bytes_le" (bytes bytes) bool)
-      ("bytes_valid" (bytes) bool) ("ustring_valid" (string) bool)
+      ("bytes_valid" (bytes) bool)
+      ("bytes_valid_bounded" (bytes int) bool)
+      ("ustring_valid" (string) bool)
       ("data_valid" (data) bool) ("dlist_valid" (data-list) bool)
       ("dplist_valid" (data-pair-list) bool) ("val_valid" (val) bool)
       ("vlist_valid" (val-list) bool) ("const_val_valid" (val) bool)
       ("const_vlist_valid" (val-list) bool)
+      ("data_bounded" (data int int) bool)
+      ("dlist_bounded" (data-list int int int) bool)
+      ("dplist_bounded" (data-pair-list int int int) bool)
       ("VInt" (int) val) ("VBytes" (bytes) val)
       ("VString" (string) val) ("VBool" (bool) val)
       ("VUnit" () val) ("VList" (val-list) val)
@@ -511,6 +579,10 @@
       ("VData" (data) val) ("VArray" (val-list) val)
       ("VG1" (g1) val) ("VG2" (g2) val) ("VMlResult" (ml) val)
       ("VConstr" (int val-list) val)
+      ("dplist_length" (data-pair-list) int)
+      ("dplist_drop" (int data-pair-list) data-pair-list)
+      ("vlist_pair_data" (val-list) bool)
+      ("vlist_to_dplist" (val-list) data-pair-list)
       ("VNil" () val-list) ("VCons" (val val-list) val-list)
       ("unVInt" (val) int) ("unVBytes" (val) bytes)
       ("unVString" (val) string) ("unVBool" (val) bool)
@@ -576,9 +648,27 @@
            (find (lambda (declaration)
                    (string=? (symbolic-declaration-name declaration) name))
                  declarations)))
-      (and found (symbolic-declaration-sort found))))
+      (and found
+           (declaration-semantic-sort
+            (symbolic-declaration-sort found)))))
 
-  (define (expression-sort-core declarations expression)
+  (define (local-symbol-sort local-symbols name)
+    (let ((found
+           (find (lambda (entry) (string=? (car entry) name))
+                 local-symbols)))
+      (and found (cdr found))))
+
+  ;; A generated function signature is (name argument-sorts result-sort).
+  (define (generated-application-result-sort signatures name argument-sorts)
+    (let ((found
+           (find (lambda (signature)
+                   (and (string=? (car signature) name)
+                        (equal? (cadr signature) argument-sorts)))
+                 signatures)))
+      (and found (caddr found))))
+
+  (define (expression-sort-core/uncached declarations local-symbols signatures
+                                         expression)
     (case (smt-expr-tag expression)
       ((sym)
        (let ((name (vector-ref expression 1)))
@@ -588,20 +678,36 @@
                ((string=? name "g1_default") 'g1)
                ((string=? name "g2_default") 'g2)
                ((string=? name "ml_default") 'ml)
-               (else (declaration-sort declarations name)))))
+               (else
+                (or (local-symbol-sort local-symbols name)
+                    (declaration-sort declarations name))))))
       ((int) 'int) ((bytes) 'bytes) ((data-lit) 'data)
       ((data-list-lit) 'data-list)
       ((data-pair-list-lit) 'data-pair-list)
       ((const-list-lit) 'val-list) ((bool) 'bool) ((string) 'string)
       ((ite)
        (let ((condition-sort
-              (expression-sort-core declarations (vector-ref expression 1)))
+              (expression-sort-core declarations local-symbols signatures
+                                    (vector-ref expression 1)))
              (yes-sort
-              (expression-sort-core declarations (vector-ref expression 2)))
+              (expression-sort-core declarations local-symbols signatures
+                                    (vector-ref expression 2)))
              (no-sort
-              (expression-sort-core declarations (vector-ref expression 3))))
+              (expression-sort-core declarations local-symbols signatures
+                                    (vector-ref expression 3))))
          (and (eq? condition-sort 'bool) yes-sort
               (eq? yes-sort no-sort) yes-sort)))
+      ((let)
+       (let ((value-sort
+              (expression-sort-core declarations local-symbols signatures
+                                    (vector-ref expression 2))))
+         (and value-sort
+              (expression-sort-core
+               declarations
+               (cons (cons (vector-ref expression 1) value-sort)
+                     local-symbols)
+               signatures
+               (vector-ref expression 3)))))
       ((app)
        (let ((name (vector-ref expression 1))
              (arguments (vector-ref expression 2)))
@@ -609,19 +715,57 @@
          ;; position, not just when it happens to be the root assertion.
          (if (and (string=? name "=") (= (length arguments) 2))
              (let ((left-sort
-                    (expression-sort-core declarations (car arguments)))
+                    (expression-sort-core declarations local-symbols signatures
+                                          (car arguments)))
                    (right-sort
-                    (expression-sort-core declarations (cadr arguments))))
+                    (expression-sort-core declarations local-symbols signatures
+                                          (cadr arguments))))
                (and left-sort (eq? left-sort right-sort) 'bool))
              (let loop ((remaining arguments) (sorts '()))
                (if (null? remaining)
-                   (application-result-sort name (reverse sorts))
+                   (or (generated-application-result-sort
+                        signatures name (reverse sorts))
+                       (application-result-sort name (reverse sorts)))
                    (let ((sort
-                          (expression-sort-core declarations
-                                                (car remaining))))
+                          (expression-sort-core
+                           declarations local-symbols signatures
+                           (car remaining))))
                      (and sort
                           (loop (cdr remaining) (cons sort sorts)))))))))
       (else #f)))
+
+  ;; The dynamic cache is scoped to one declarations/signatures environment.
+  ;; A nested table per local-symbol list preserves lexical `let` scopes.
+  (define current-expression-sort-cache (make-parameter #f))
+  (define expression-sort-cache-missing
+    (list 'expression-sort-cache-missing))
+  (define (expression-sort-core declarations local-symbols signatures
+                                expression)
+    (let ((state (current-expression-sort-cache)))
+      (if (and state
+               (eq? declarations (vector-ref state 0))
+               (eq? signatures (vector-ref state 1)))
+          (let* ((table (vector-ref state 2))
+                 (by-scope
+                  (or (hashtable-ref table expression #f)
+                      (let ((fresh (make-eq-hashtable)))
+                        (hashtable-set! table expression fresh)
+                        fresh)))
+                 (cached
+                  (hashtable-ref
+                   by-scope local-symbols expression-sort-cache-missing)))
+            (if (not (eq? cached expression-sort-cache-missing))
+                cached
+                (let ((result
+                       (expression-sort-core/uncached
+                        declarations local-symbols signatures expression)))
+                  (hashtable-set! by-scope local-symbols result)
+                  result)))
+          (parameterize
+              ((current-expression-sort-cache
+                (vector declarations signatures (make-eq-hashtable))))
+            (expression-sort-core
+             declarations local-symbols signatures expression)))))
 
   (define (expression-sort declarations expression)
     (and (list? declarations)
@@ -629,7 +773,7 @@
          (attempt
           (lambda ()
             (and (expression-shape-valid-core? validation-fuel expression)
-                 (expression-sort-core declarations expression))))))
+                 (expression-sort-core declarations '() '() expression))))))
   (define (expression-has-sort? declarations expression sort)
     (eq? (expression-sort declarations expression) sort))
 
@@ -662,7 +806,7 @@
     (case (sym-value-tag value)
       ((constant)
        (sym-constant-sort-safe-core? declarations (vector-ref value 1)))
-      ((dynamic)
+      ((dynamic runtime)
        (expression-has-sort? declarations (vector-ref value 1) 'val))
       ((pair)
        (and (symbolic-value-sort-safe-core? declarations (vector-ref value 1))
@@ -704,17 +848,20 @@
     '("not" "and" "or" "=" "+" "-" "*" "<" "<=" ">" ">="
       "seq.++" "seq.len" "uplc_encodeUtf8" "valid_utf8"
       "same_sign" "abs_int" "bytes_lt" "bytes_le"
-      "bytes_valid" "ustring_valid" "data_valid" "dlist_valid"
+      "bytes_valid" "bytes_valid_bounded" "ustring_valid"
+      "data_valid" "dlist_valid"
       "dplist_valid" "val_valid" "vlist_valid" "const_val_valid"
-      "const_vlist_valid"
+      "const_vlist_valid" "data_bounded" "dlist_bounded"
+      "dplist_bounded"
       "VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
       "VDataList" "VPairDataList" "VPair" "VPairData" "VData"
       "VArray" "VG1" "VG2" "VMlResult" "VConstr" "VNil" "VCons"
       "vlist_length" "vlist_drop"
       "DConstr" "DMap" "DList" "DI" "DB" "DNil" "DCons"
-      "dlist_length" "dlist_drop" "DPNil" "DPCons"))
+      "dlist_length" "dlist_drop" "DPNil" "DPCons"
+      "dplist_length"))
 
-  (define (expression-totality-safe-core? expression)
+  (define (expression-totality-safe-core/raw? expression)
     (case (smt-expr-tag expression)
       ((sym int bytes data-lit data-list-lit data-pair-list-lit
         const-list-lit bool string) #t)
@@ -722,12 +869,33 @@
        (and (expression-totality-safe-core? (vector-ref expression 1))
             (expression-totality-safe-core? (vector-ref expression 2))
             (expression-totality-safe-core? (vector-ref expression 3))))
+      ((let)
+       (and (expression-totality-safe-core? (vector-ref expression 2))
+            (expression-totality-safe-core? (vector-ref expression 3))))
       ((app)
        (and (or (member (vector-ref expression 1) total-application-heads)
                 (member (vector-ref expression 1) indexed-tester-heads))
             (for-all expression-totality-safe-core?
                      (vector-ref expression 2))))
       (else #f)))
+  (define current-expression-totality-cache (make-parameter #f))
+  (define expression-totality-cache-missing
+    (list 'expression-totality-cache-missing))
+  (define (expression-totality-safe-core? expression)
+    (let ((cache (current-expression-totality-cache)))
+      (if cache
+          (let ((cached
+                 (hashtable-ref
+                  cache expression expression-totality-cache-missing)))
+            (if (not (eq? cached expression-totality-cache-missing))
+                cached
+                (let ((result
+                       (expression-totality-safe-core/raw? expression)))
+                  (hashtable-set! cache expression result)
+                  result)))
+          (parameterize
+              ((current-expression-totality-cache (make-eq-hashtable)))
+            (expression-totality-safe-core? expression)))))
   (define (expression-totality-safe? expression)
     (and (expression-renderer-safe? expression)
          (expression-totality-safe-core? expression)))
@@ -745,7 +913,22 @@
        (expression-totality-safe? (vector-ref constant 1)))
       ((unit) #t)
       ((constant-list array)
-       (eq? (smt-expr-tag (vector-ref constant 1)) 'const-list-lit))
+       (let* ((expression (vector-ref constant 1))
+              (element-type
+               (vector-ref constant
+                           (if (eq? (sym-constant-tag constant)
+                                    'constant-list)
+                               3 2))))
+         (and
+          (eq? (smt-expr-tag expression) 'const-list-lit)
+          (source-type-origin-unambiguous-core?
+           validation-fuel element-type)
+          (every?
+           (lambda (item)
+             (and
+              (exact-constant-valid-core? validation-fuel item)
+              (equal? (exact-const-type item) element-type)))
+           (vector-ref expression 1)))))
       ((pair-data)
        (and (expression-totality-safe? (vector-ref constant 1))
             (expression-totality-safe? (vector-ref constant 2))))
@@ -768,7 +951,14 @@
     (case (sym-value-tag value)
       ((constant)
        (input-sym-constant-safe-core? declarations (vector-ref value 1)))
-      ((dynamic) (direct-val-symbol? declarations (vector-ref value 1)))
+      ;; Dynamic type metadata is compiler-derived evidence, not a public
+      ;; assertion channel.  A caller-provided Val must enter untyped and any
+      ;; type-sensitive consumer will either derive its type internally or
+      ;; produce a conservative timeout.
+      ((dynamic)
+       (and (= (vector-length value) 3)
+            (not (vector-ref value 2))
+            (direct-val-symbol? declarations (vector-ref value 1))))
       ((pair)
        (and (input-constant-value-safe-core? declarations (vector-ref value 1))
             (input-constant-value-safe-core? declarations (vector-ref value 2))))
@@ -805,12 +995,153 @@
                       (symbolic-declaration-assumptions declaration)))
             required))))
 
+  (define (metadata-sort? sort tag length)
+    (and (vector? sort)
+         (= (vector-length sort) length)
+         (eq? (vector-ref sort 0) tag)))
+
+  (define (declaration-raw-sort declarations name)
+    (let ((found
+           (find (lambda (declaration)
+                   (string=? (symbolic-declaration-name declaration) name))
+                 declarations)))
+      (and found (symbolic-declaration-sort found))))
+
+  ;; Composed Data may refer only to declarations whose checked kind supplies
+  ;; the corresponding validity guard.  In particular, composed-data cannot
+  ;; refer to another composed-data declaration, which rules out equality
+  ;; cycles with no validating leaf.
+  (define (composed-reference-safe? declarations self-name expression expected)
+    (and
+     (eq? (smt-expr-tag expression) 'sym)
+     (let* ((name (vector-ref expression 1))
+            (sort (and (not (string=? name self-name))
+                       (declaration-raw-sort declarations name))))
+       (case expected
+         ((int) (eq? sort 'int))
+         ((bytes)
+          (or (eq? sort 'bytes)
+              (metadata-sort? sort 'bounded-bytes 2)))
+         ((data)
+          (or (eq? sort 'data)
+              (metadata-sort? sort 'bounded-data 3)))
+         ((data-list)
+          (or (eq? sort 'data-list)
+              (metadata-sort? sort 'bounded-data-list 4)))
+         ((data-pair-list) (eq? sort 'data-pair-list))
+         (else #f)))))
+
+  (define (exact-constructor-application? expression name arity)
+    (and (eq? (smt-expr-tag expression) 'app)
+         (string=? (vector-ref expression 1) name)
+         (= (length (vector-ref expression 2)) arity)))
+
+  ;; Prove validity of the restricted constructor language emitted by the
+  ;; fixture-free context builder.  This is a compiler-side compositional
+  ;; check, not an SMT assumption and not a UPLC pre-checker.
+  (define (composed-data-expression-safe? declarations self-name expression
+                                          expected)
+    (case (smt-expr-tag expression)
+      ((sym)
+       (or
+        (composed-reference-safe?
+         declarations self-name expression expected)
+        (and (eq? expected 'bytes)
+             (string=? (vector-ref expression 1)
+                       "(as seq.empty Bytes)"))))
+      ((int) (eq? expected 'int))
+      ((bytes) (eq? expected 'bytes))
+      ((data-lit) (eq? expected 'data))
+      ((data-list-lit) (eq? expected 'data-list))
+      ((data-pair-list-lit) (eq? expected 'data-pair-list))
+      ((ite)
+       (and
+        (expression-totality-safe? (vector-ref expression 1))
+        (expression-has-sort? declarations (vector-ref expression 1) 'bool)
+        (composed-data-expression-safe?
+         declarations self-name (vector-ref expression 2) expected)
+        (composed-data-expression-safe?
+         declarations self-name (vector-ref expression 3) expected)))
+      ((app)
+       (let ((arguments (vector-ref expression 2)))
+         (case expected
+           ((data)
+            (cond
+             ((exact-constructor-application? expression "DConstr" 2)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'int)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data-list)))
+             ((exact-constructor-application? expression "DMap" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'data-pair-list))
+             ((exact-constructor-application? expression "DList" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'data-list))
+             ((exact-constructor-application? expression "DI" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'int))
+             ((exact-constructor-application? expression "DB" 1)
+              (composed-data-expression-safe?
+               declarations self-name (car arguments) 'bytes))
+             (else #f)))
+           ((data-list)
+            (cond
+             ((exact-constructor-application? expression "DNil" 0) #t)
+             ((exact-constructor-application? expression "DCons" 2)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data-list)))
+             (else #f)))
+           ((data-pair-list)
+            (cond
+             ((exact-constructor-application? expression "DPNil" 0) #t)
+             ((exact-constructor-application? expression "DPCons" 3)
+              (and
+               (composed-data-expression-safe?
+                declarations self-name (car arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (cadr arguments) 'data)
+               (composed-data-expression-safe?
+                declarations self-name (caddr arguments) 'data-pair-list)))
+             (else #f)))
+           (else #f))))
+      (else #f)))
+
   (define (declaration-input-safe-core? declarations declaration)
     (let ((name (symbolic-declaration-name declaration))
           (sort (symbolic-declaration-sort declaration))
           (value (symbolic-declaration-value declaration)))
       (and
-       (case sort
+       (cond
+        ((metadata-sort? sort 'bounded-bytes 2)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'bytes)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((metadata-sort? sort 'bounded-data 3)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((metadata-sort? sort 'bounded-data-list 4)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data-list)
+              (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+        ((eq? sort 'composed-data)
+         (and
+          (eq? (sym-value-tag value) 'constant)
+          (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+          (composed-data-expression-safe?
+           declarations name (vector-ref (vector-ref value 1) 1) 'data)))
+        ((eq? sort 'arbitrary-data)
+         (and (eq? (sym-value-tag value) 'constant)
+              (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+              (equal? (vector-ref (vector-ref value 1) 1)
+                      (smt-sym name))))
+        (else
+         (case sort
          ((int)
           (or
            (and (eq? (sym-value-tag value) 'constant)
@@ -822,14 +1153,26 @@
                  (lambda (field)
                    (symbolic-value-input-safe-core? declarations field))
                  (vector-ref value 2)))))
-         ((bool bytes string data)
+         ((bool bytes string data-list)
           (and (eq? (sym-value-tag value) 'constant)
                (eq? (sym-constant-tag (vector-ref value 1)) sort)
                (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
+         ((data)
+          (and (eq? (sym-value-tag value) 'constant)
+               (eq? (sym-constant-tag (vector-ref value 1)) 'data)
+               (expression-totality-safe?
+                (vector-ref (vector-ref value 1) 1))))
+         ((data-pair-list)
+          (and (eq? (sym-value-tag value) 'constant)
+               (eq? (sym-constant-tag (vector-ref value 1))
+                    'pair-data-list)
+               (equal? (vector-ref (vector-ref value 1) 1) (smt-sym name))))
          ((val)
           (and (eq? (sym-value-tag value) 'dynamic)
+               (= (vector-length value) 3)
+               (not (vector-ref value 2))
                (equal? (vector-ref value 1) (smt-sym name))))
-         (else #f))
+          (else #f))))
        (required-assumptions-present? declaration)
        (for-all expression-totality-safe?
                 (symbolic-declaration-assumptions declaration)))))
@@ -858,7 +1201,8 @@
     (case (sym-value-tag value)
       ((constant)
        (sym-constant-renderer-safe-core? (vector-ref value 1)))
-      ((dynamic) (expression-renderer-safe? (vector-ref value 1)))
+      ((dynamic runtime)
+       (expression-renderer-safe? (vector-ref value 1)))
       ((pair)
        (and (symbolic-value-renderer-safe-core? (vector-ref value 1))
             (symbolic-value-renderer-safe-core? (vector-ref value 2))))
@@ -899,7 +1243,7 @@
 
   (define (symbolic-value-no-opaque-core? value)
     (case (sym-value-tag value)
-      ((constant dynamic) #t)
+      ((constant dynamic runtime) #t)
       ((pair)
        (and (symbolic-value-no-opaque-core? (vector-ref value 1))
             (symbolic-value-no-opaque-core? (vector-ref value 2))))
@@ -975,15 +1319,20 @@
     (exists
      (lambda (declaration)
        (and (string=? (symbolic-declaration-name declaration) name)
-            (eq? (symbolic-declaration-sort declaration) sort)))
+            (eq? (declaration-semantic-sort
+                  (symbolic-declaration-sort declaration))
+                 sort)))
      declarations))
+
   (define (generated-command-safe? declarations command)
     (and (vector? command) (> (vector-length command) 0)
          (case (smt-command-tag command)
            ((form) (fixed-prelude-command? command))
            ;; Raw text is never admitted at the production boundary.
-           ((raw comment set-logic declare-fun define-fun check-sat get-value)
+           ((raw comment set-logic declare-fun check-sat get-value)
             #f)
+           ;; The unrolled compiler never emits query-local functions.
+           ((define-fun define-funs-rec) #f)
            ((declare-const)
             (and (= (vector-length command) 3)
                  (checked-declaration-command?
@@ -1001,6 +1350,7 @@
          (for-all (lambda (command)
                     (generated-command-safe? declarations command))
                   (smt-script-commands script))))
+
   (define (solver-control-command? command)
     (and (vector? command) (> (vector-length command) 0)
          (memq (smt-command-tag command)
@@ -1022,11 +1372,12 @@
     (and (smt-command-script? script)
          (expressions-renderer-safe? (smt-script-assertions script))))
   (define (generated-assertions-sort-safe? declarations script)
-    (and (smt-command-script? script)
-         (for-all
-          (lambda (expression)
-            (expression-has-sort? declarations expression 'bool))
-          (smt-script-assertions script))))
+    (and
+     (smt-command-script? script)
+     (for-all
+      (lambda (expression)
+        (eq? (expression-sort-core declarations '() '() expression) 'bool))
+      (smt-script-assertions script))))
   (define (output-accepted? declarations script)
     ;; Standalone callers do not get to assume the input-stage declaration
     ;; checks.  Re-run every proof-free declaration invariant here so this

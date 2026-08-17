@@ -1,0 +1,6 @@
+# Pinned upstream checkout used to regenerate fixtures and select artifacts.
+wsc-poc/
+
+# Optional emitted solver scripts/results from local benchmark runs.
+*.smt2
+*.result

@@ -10,9 +10,12 @@
    compiler-builtin-name compiler-expected-arguments
    symbolic-evaluate symbolic-evaluate-list symbolic-apply symbolic-force
    symbolic-apply-list symbolic-apply-value-list symbolic-case
-   symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin)
+   symbolic-evaluate-builtin symbolic-evaluate-saturated-builtin
+   current-value-builtin-unroll-limit
+   current-value-token-unroll-limit)
   (import (chezscheme)
           (plutuss builtins)
+          (plutuss value)
           (plutuss state)
           (plutuss smt syntax)
           (plutuss smt compiler value)
@@ -215,11 +218,11 @@
              (exact-tag? (car constants) 'bool)
              (exact-tag? (cadr constants) 'const-list)
              (exact-tag? (caddr constants) 'bytestring)
+             (eq? (vector-ref (cadr constants) 2) 'integer)
              (all-exact-integers? (vector-ref (cadr constants) 1)))
         ;; The old runtime representation is safe after deriving the one
-        ;; admissible element type from the exact contents.  In particular an
-        ;; empty ConstList succeeds independently of its source annotation,
-        ;; exactly like Moist.CEK.constListToInts [].
+        ;; admissible element type from the retained BuiltinType.  This check
+        ;; remains meaningful for an empty list, matching the production CEK.
         (let* ((indices (vector-ref (cadr constants) 1))
                (legacy
                 (list
@@ -277,7 +280,7 @@
         (if (= (length constants) 3)
             (let ((values (caddr constants)))
               (if (memq (exact-const-tag values)
-                        '(const-list data-list))
+                        '(const-list data-list pair-data-list))
                   (exact-success
                    (if (null? (vector-ref values 1))
                        (cadr constants) (car constants)))
@@ -288,15 +291,26 @@
             (let ((tail (car constants)) (head (cadr constants)))
               (case (exact-const-tag tail)
                 ((const-list)
-                 (exact-success
-                  (exact-const-list
-                   (cons head (vector-ref tail 1)))))
+                 (if (equal? (exact-const-type head) (vector-ref tail 2))
+                     (exact-success
+                      (exact-const-list
+                       (vector-ref tail 2)
+                       (cons head (vector-ref tail 1))))
+                     error-outcomes))
                 ((data-list)
                  (if (exact-tag? head 'data)
                      (exact-success
                       (exact-const-data-list
                        (cons (vector-ref head 1)
                              (vector-ref tail 1))))
+                     error-outcomes))
+                ((pair-data-list)
+                 (if (exact-tag? head 'pair-data)
+                     (exact-success
+                      (exact-const-pair-data-list
+                       (cons
+                        (cons (vector-ref head 1) (vector-ref head 2))
+                        (vector-ref tail 1))))
                      error-outcomes))
                 (else error-outcomes)))
             error-outcomes))
@@ -313,7 +327,9 @@
                     ((string=? name "headList")
                      (exact-success (car items)))
                     (else
-                     (exact-success (exact-const-list (cdr items)))))))
+                     (exact-success
+                      (exact-const-list
+                       (vector-ref values 2) (cdr items)))))))
                 ((data-list)
                  (let ((items (vector-ref values 1)))
                    (cond
@@ -325,6 +341,19 @@
                     (else
                      (exact-success
                       (exact-const-data-list (cdr items)))))))
+                ((pair-data-list)
+                 (let ((items (vector-ref values 1)))
+                   (cond
+                    ((string=? name "nullList")
+                     (exact-success (exact-const-bool (null? items))))
+                    ((null? items) error-outcomes)
+                    ((string=? name "headList")
+                     (exact-success
+                      (exact-const-pair-data
+                       (caar items) (cdar items))))
+                    (else
+                     (exact-success
+                      (exact-const-pair-data-list (cdr items)))))))
                 (else error-outcomes)))
             error-outcomes))
        ((string=? name "chooseData")
@@ -349,11 +378,33 @@
                     (vector-ref (car constants) 1))))
             error-outcomes))
        ((string=? name "mapData")
-        (if (and (= (length constants) 1)
-                 (exact-tag? (car constants) 'pair-data-list))
-            (exact-success
-             (exact-const-data
-              (list 'Map (vector-ref (car constants) 1))))
+        (if (= (length constants) 1)
+            (let ((entries (car constants)))
+              (case (exact-const-tag entries)
+                ((pair-data-list)
+                 (exact-success
+                  (exact-const-data
+                   (list 'Map (vector-ref entries 1)))))
+                ((const-list)
+                 (let ((items (vector-ref entries 1)))
+                   (if (and
+                        (equal? (vector-ref entries 2)
+                                '(pair data data))
+                        (for-all
+                         (lambda (item)
+                           (exact-tag? item 'pair-data))
+                         items))
+                       (exact-success
+                        (exact-const-data
+                         (list
+                          'Map
+                          (map
+                           (lambda (item)
+                             (cons (vector-ref item 1)
+                                   (vector-ref item 2)))
+                           items))))
+                       error-outcomes)))
+                (else error-outcomes)))
             error-outcomes))
        ((string=? name "listData")
         (if (and (= (length constants) 1)
@@ -368,9 +419,9 @@
                  (eq? (car (vector-ref (car constants) 1)) 'Constr))
             (let ((data (vector-ref (car constants) 1)))
               (exact-success
-               (exact-const-pair-data
-                (list 'I (cadr data))
-                (list 'List (caddr data)))))
+               (exact-const-pair
+                (exact-const-integer (cadr data))
+                (exact-const-data-list (caddr data)))))
             error-outcomes))
        ((string=? name "unMapData")
         (if (and (= (length constants) 1)
@@ -417,10 +468,15 @@
                 ((const-list)
                  (exact-success
                   (exact-const-list
+                   (vector-ref values 2)
                    (drop-exact (vector-ref values 1) count))))
                 ((data-list)
                  (exact-success
                   (exact-const-data-list
+                   (drop-exact (vector-ref values 1) count))))
+                ((pair-data-list)
+                 (exact-success
+                  (exact-const-pair-data-list
                    (drop-exact (vector-ref values 1) count))))
                 (else error-outcomes)))
             error-outcomes))
@@ -444,26 +500,120 @@
         (if (and (= (length constants) 1)
                  (exact-tag? (car constants) 'const-list))
             (exact-success
-             (exact-const-array (vector-ref (car constants) 1)))
+             (exact-const-array
+              (vector-ref (car constants) 2)
+              (vector-ref (car constants) 1)))
             error-outcomes))
        (else #f))))
 
-  (define (evaluate-static-builtin builtin arguments)
-    (or
-     (let ((constants (all-symbolic-exact-literals arguments)))
-       (and constants
-            (evaluate-exact-compound-builtin builtin constants)))
-     (let ((literals (all-symbolic-literals arguments)))
-       (and literals
-            (let ((result (evaluate-legacy-leaf-builtin builtin literals)))
-              (case (legacy-ground-result-tag result)
-                ((value)
+  (define (exact-leaf-value value expected-tag)
+    (let ((constant (symbolic-value-exact-literal value)))
+      (and constant (eq? (exact-const-tag constant) expected-tag)
+           (vector-ref constant 1))))
+
+  (define (exact-runtime-value value)
+    (and (eq? (sym-value-tag value) 'constant)
+         (let ((constant (vector-ref value 1)))
+           (and (eq? (sym-constant-tag constant) 'value)
+                (let ((expression (vector-ref constant 1)))
+                  (and (eq? (smt-expr-tag expression) 'data-lit)
+                       (guard (condition (else #f))
+                         (data->value (vector-ref expression 1)))))))))
+
+  (define (symbolic-runtime-value value)
+    (sym-value-constant
+     (sym-constant-value (smt-data-lit (value->data value)))))
+
+  ;; Exact CIP-153 calls use the same executable implementation as CEK.  This
+  ;; is both faster for concrete ScriptContexts and a differential oracle for
+  ;; the recursive SMT prelude used once any quantity/key becomes symbolic.
+  (define (evaluate-exact-value-builtin builtin arguments)
+    (let ((name (compiler-builtin-name builtin)))
+      (cond
+       ((and (string=? name "unValueData") (= (length arguments) 1))
+        (let ((data (exact-leaf-value (car arguments) 'data)))
+          (and data
+               (guard (condition (else error-outcomes))
                  (successful-outcomes
-                  (symbolic-constant-from-uplc
-                   (legacy-ground-result-value result))))
-                ((error) error-outcomes)
-                ((deferred) #f)
-                (else #f)))))))
+                  (symbolic-runtime-value (data->value data)))))))
+       ((and (string=? name "valueData") (= (length arguments) 1))
+        (let ((value (exact-runtime-value (car arguments))))
+          (and value
+               (successful-outcomes
+                (sym-value-constant
+                 (sym-constant-data
+                  (smt-data-lit (value->data value))))))))
+       ((and (string=? name "lookupCoin") (= (length arguments) 3))
+        (let ((value (exact-runtime-value (car arguments)))
+              (token (exact-leaf-value (cadr arguments) 'bytestring))
+              (currency (exact-leaf-value (caddr arguments) 'bytestring)))
+          (and value token currency
+               (successful-outcomes
+                (sym-value-constant
+                 (sym-constant-integer
+                  (smt-int
+                   (value-lookup-coin value currency token))))))))
+       ((and (string=? name "unionValue") (= (length arguments) 2))
+        (let ((right (exact-runtime-value (car arguments)))
+              (left (exact-runtime-value (cadr arguments))))
+          (and left right
+               (guard (condition (else error-outcomes))
+                 (successful-outcomes
+                  (symbolic-runtime-value (value-union left right)))))))
+       ((and (string=? name "valueContains") (= (length arguments) 2))
+        (let ((right (exact-runtime-value (car arguments)))
+              (left (exact-runtime-value (cadr arguments))))
+          (and left right
+               (guard (condition (else error-outcomes))
+                 (successful-outcomes
+                  (sym-value-constant
+                   (sym-constant-bool
+                    (smt-bool (value-contains? left right)))))))))
+       ((and (string=? name "insertCoin") (= (length arguments) 4))
+        (let ((value (exact-runtime-value (car arguments)))
+              (quantity (exact-leaf-value (cadr arguments) 'integer))
+              (token (exact-leaf-value (caddr arguments) 'bytestring))
+              (currency (exact-leaf-value (cadddr arguments) 'bytestring)))
+          (and value quantity token currency
+               (guard (condition (else error-outcomes))
+                 (value-check-qty-range quantity)
+                 (if (or (> (bytevector-length currency) 32)
+                         (> (bytevector-length token) 32))
+                     (if (= quantity 0)
+                         (successful-outcomes (symbolic-runtime-value value))
+                         error-outcomes)
+                     (successful-outcomes
+                      (symbolic-runtime-value
+                       (value-insert-coin
+                        currency token quantity value))))))))
+       (else #f))))
+
+  (define (evaluate-static-builtin builtin arguments)
+    ;; CIP-153 Value has a distinct runtime constant representation which the
+    ;; legacy leaf bridge cannot round-trip.  Its symbolic lowering below is
+    ;; exact for literal arguments too, so keep these calls out of the bridge.
+    (let ((exact-value (evaluate-exact-value-builtin builtin arguments)))
+      (or
+     exact-value
+     (and
+      (not (member (compiler-builtin-name builtin)
+                   '("insertCoin" "lookupCoin" "unionValue"
+                     "valueContains" "valueData" "unValueData")))
+      (or
+       (let ((constants (all-symbolic-exact-literals arguments)))
+         (and constants
+              (evaluate-exact-compound-builtin builtin constants)))
+       (let ((literals (all-symbolic-literals arguments)))
+         (and literals
+              (let ((result (evaluate-legacy-leaf-builtin builtin literals)))
+                (case (legacy-ground-result-tag result)
+                  ((value)
+                   (successful-outcomes
+                    (symbolic-constant-from-uplc
+                     (legacy-ground-result-value result))))
+                  ((error) error-outcomes)
+                  ((deferred) #f)
+                  (else #f))))))))))
 
   ;;; ---- Small evaluator utilities ---------------------------------------
 
@@ -507,11 +657,12 @@
   (define (nonnegative-guard expression) (smt-ge expression (smt-int 0)))
   (define (division-guard expression) (smt-ne expression (smt-int 0)))
 
-  (define (field-from-value-list values)
-    (sym-value-dynamic (smt-app "vhead" (list values))))
-  (define (tail-from-value-list values)
+  (define (field-from-value-list values element-type)
+    (sym-value-dynamic (smt-app "vhead" (list values)) element-type))
+  (define (tail-from-value-list values element-type)
     (sym-value-constant
-     (sym-constant-list (smt-app "vtail" (list values)) length-unknown)))
+     (sym-constant-list
+      (smt-app "vtail" (list values)) length-unknown element-type)))
   (define (field-from-data-list values)
     (sym-value-constant
      (sym-constant-data (smt-app "dhead" (list values)))))
@@ -522,15 +673,20 @@
   (define (valid-fuel? fuel)
     (and (integer? fuel) (exact? fuel) (>= fuel 0)))
 
+  (define (semantic-fuel-step fuel continuation)
+    (if (= fuel 0)
+        timeout-outcomes
+        (continuation (- fuel 1))))
+
   ;;; ---- Fueled symbolic evaluator ---------------------------------------
 
   (define (symbolic-evaluate fuel environment term)
     (unless (valid-fuel? fuel)
       (assertion-violation 'symbolic-evaluate
                            "fuel must be a nonnegative exact integer" fuel))
-    (if (= fuel 0)
-        timeout-outcomes
-        (let ((next (- fuel 1)))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
           (if (not (and (vector? term) (> (vector-length term) 0)))
               error-outcomes
               (case (vector-ref term 0)
@@ -547,8 +703,8 @@
                         (if (exact-const? constant)
                             (symbolic-value-from-exact-constant constant)
                             ;; The checked boundary admits conventional
-                            ;; constants only when text and Flat decoding pick
-                            ;; the same recursive Const constructors.
+                            ;; constants after validating their recursively
+                            ;; typed source representation.
                             (symbolic-constant-from-uplc constant))))
                      error-outcomes))
                 ((builtin)
@@ -635,46 +791,48 @@
                   error-outcomes)))))))
 
   (define (symbolic-apply fuel function argument)
-    (if (= fuel 0)
-        timeout-outcomes
-        (case (sym-value-tag function)
-          ((lambda)
-           (symbolic-evaluate (- fuel 1)
-                              (cons argument (vector-ref function 2))
-                              (vector-ref function 1)))
-          ((builtin)
-           (let ((expected (vector-ref function 3)))
-             (if (or (null? expected) (not (eq? (car expected) 'value)))
-                 error-outcomes
-                 (let ((arguments (cons argument (vector-ref function 2)))
-                       (rest (cdr expected)))
-                   (if (null? rest)
-                       (symbolic-evaluate-saturated-builtin
-                        (vector-ref function 1) arguments)
-                       (successful-outcomes
-                        (sym-value-builtin
-                         (vector-ref function 1) arguments rest)))))))
-          (else error-outcomes))))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
+       (case (sym-value-tag function)
+         ((lambda)
+          (symbolic-evaluate next
+                             (cons argument (vector-ref function 2))
+                             (vector-ref function 1)))
+         ((builtin)
+          (let ((expected (vector-ref function 3)))
+            (if (or (null? expected) (not (eq? (car expected) 'value)))
+                error-outcomes
+                (let ((arguments (cons argument (vector-ref function 2)))
+                      (rest (cdr expected)))
+                  (if (null? rest)
+                      (symbolic-evaluate-saturated-builtin
+                       (vector-ref function 1) arguments next)
+                      (successful-outcomes
+                       (sym-value-builtin
+                        (vector-ref function 1) arguments rest)))))))
+         (else error-outcomes)))))
 
   (define (symbolic-force fuel value)
-    (if (= fuel 0)
-        timeout-outcomes
-        (case (sym-value-tag value)
-          ((delay)
-           (symbolic-evaluate (- fuel 1)
-                              (vector-ref value 2) (vector-ref value 1)))
-          ((builtin)
-           (let ((expected (vector-ref value 3)))
-             (if (or (null? expected) (not (eq? (car expected) 'type)))
-                 error-outcomes
-                 (let ((rest (cdr expected)))
-                   (if (null? rest)
-                       (symbolic-evaluate-saturated-builtin
-                        (vector-ref value 1) (vector-ref value 2))
-                       (successful-outcomes
-                        (sym-value-builtin
-                         (vector-ref value 1) (vector-ref value 2) rest)))))))
-          (else error-outcomes))))
+    (semantic-fuel-step
+     fuel
+     (lambda (next)
+       (case (sym-value-tag value)
+         ((delay)
+          (symbolic-evaluate next
+                             (vector-ref value 2) (vector-ref value 1)))
+         ((builtin)
+          (let ((expected (vector-ref value 3)))
+            (if (or (null? expected) (not (eq? (car expected) 'type)))
+                error-outcomes
+                (let ((rest (cdr expected)))
+                  (if (null? rest)
+                      (symbolic-evaluate-saturated-builtin
+                       (vector-ref value 1) (vector-ref value 2) next)
+                      (successful-outcomes
+                       (sym-value-builtin
+                        (vector-ref value 1) (vector-ref value 2) rest)))))))
+         (else error-outcomes)))))
 
   (define (symbolic-apply-list fuel function arguments)
     (if (null? arguments)
@@ -716,41 +874,81 @@
                       (smt-app "vtail" (list values))))))))
             (branch-outcomes (list nil-branch cons-branch) '())))))
 
+  ;; Applying a case alternative to an unknown constructor field list has a
+  ;; small independent frontier. Ledger constructors used by the target
+  ;; scripts are far below this limit; crossing it remains a timeout, never a
+  ;; successful proof path.
+  (define (constructor-field-unfold-fuel fuel)
+    (min fuel 32))
+
   ;;; ---- Case evaluation -------------------------------------------------
 
   (define (covered-tag-expression enumerated tag)
     (smt-any
      (map (lambda (entry) (smt-eq tag (smt-int (car entry)))) enumerated)))
 
+  ;; Bool cases have exactly the tags false=0 and true=1. Encoding a symbolic
+  ;; Bool through `(ite condition 1 0)` and immediately comparing that integer
+  ;; with 0 or 1 creates large, repeated arithmetic-shaped branch guards.
+  ;; Retain the equivalent Boolean condition directly.
+  (define (bool-case-condition expression index)
+    (case index
+      ((0) (smt-not expression))
+      ((1) expression)
+      (else smt-false)))
+
+  (define (bool-case-covered alternatives expression)
+    (case (length alternatives)
+      ((0) smt-false)
+      ((1) (smt-not expression))
+      (else smt-true)))
+
   (define (case-constructor fuel environment tag fields alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
-           (branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-eq tag (smt-int (car entry)))
-                (bind-outcomes
-                 (symbolic-evaluate fuel environment (cdr entry))
-                 (lambda (alternative)
-                   (symbolic-apply-list fuel alternative fields)))))
-             enumerated)))
-      (branch-outcomes
-       branches
-       (list (smt-not (covered-tag-expression enumerated tag))))))
+    (if (eq? (smt-expr-tag tag) 'int)
+        (let* ((index (vector-ref tag 1))
+               (alternative (list-ref/option alternatives index)))
+          (if (and (>= index 0) alternative)
+              (bind-outcomes
+               (symbolic-evaluate fuel environment alternative)
+               (lambda (function)
+                 (symbolic-apply-list fuel function fields)))
+              error-outcomes))
+        (let* ((enumerated (enumerate-values alternatives))
+               (branches
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-eq tag (smt-int (car entry)))
+                    (bind-outcomes
+                     (symbolic-evaluate fuel environment (cdr entry))
+                     (lambda (alternative)
+                       (symbolic-apply-list fuel alternative fields)))))
+                 enumerated)))
+          (branch-outcomes
+           branches
+           (list (smt-not (covered-tag-expression enumerated tag)))))))
 
   (define (case-bool fuel environment expression alternatives)
     (if (> (length alternatives) 2)
         error-outcomes
-        (let* ((tag (smt-ite expression (smt-int 1) (smt-int 0)))
-               (enumerated (enumerate-values alternatives))
+        (if (eq? (smt-expr-tag expression) 'bool)
+            (let ((alternative
+                   (list-ref/option
+                    alternatives (if (vector-ref expression 1) 1 0))))
+              (if alternative
+                  (symbolic-evaluate fuel environment alternative)
+                  error-outcomes))
+            (let* ((enumerated (enumerate-values alternatives))
                (branches
                 (map (lambda (entry)
-                       (cons (smt-eq tag (smt-int (car entry)))
+                       (cons (bool-case-condition expression (car entry))
                              (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
-          (branch-outcomes
-           branches
-           (list (smt-not (covered-tag-expression enumerated tag)))))))
+              (branch-outcomes
+               branches
+               (list
+                (smt-not
+                 (bool-case-covered alternatives expression))))))))
 
   (define (case-unit fuel environment alternatives)
     (if (> (length alternatives) 1)
@@ -761,7 +959,13 @@
               error-outcomes))))
 
   (define (case-integer fuel environment expression alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
+    (if (eq? (smt-expr-tag expression) 'int)
+        (let* ((index (vector-ref expression 1))
+               (alternative (list-ref/option alternatives index)))
+          (if (and (>= index 0) alternative)
+              (symbolic-evaluate fuel environment alternative)
+              error-outcomes))
+        (let* ((enumerated (enumerate-values alternatives))
            (branches
             (map (lambda (entry)
                    (cons
@@ -772,40 +976,100 @@
            (covered
             (smt-and (nonnegative-guard expression)
                      (covered-tag-expression enumerated expression))))
-      (branch-outcomes branches (list (smt-not covered)))))
+          (branch-outcomes branches (list (smt-not covered))))))
 
-  (define (case-list fuel environment expression alternatives data?)
+  (define (case-list fuel environment expression alternatives data?
+                     element-type)
     (if (> (length alternatives) 2)
         error-outcomes
         (let* ((nil-name (if data? "DNil" "VNil"))
+               (nil-test (smt-is-ctor nil-name expression))
                (nil-alternative (list-ref/option alternatives 1))
-               (cons-alternative (list-ref/option alternatives 0))
-               (nil-branch
-                (if nil-alternative
-                    (list
-                     (cons (smt-is-ctor nil-name expression)
-                           (symbolic-evaluate fuel environment nil-alternative)))
-                    '()))
-               (cons-branch
-                (if cons-alternative
-                    (list
-                     (cons
-                      (smt-not (smt-is-ctor nil-name expression))
-                      (bind-outcomes
-                       (symbolic-evaluate fuel environment cons-alternative)
-                       (lambda (alternative)
-                         (symbolic-apply-list
-                          fuel alternative
-                          (if data?
-                              (list (field-from-data-list expression)
-                                    (tail-from-data-list expression))
-                              (list (field-from-value-list expression)
-                                    (tail-from-value-list expression))))))))
-                    '()))
-               (branches (append cons-branch nil-branch)))
-          (branch-outcomes
-           branches
-           (list (smt-not (smt-any (map car branches))))))))
+               (cons-alternative (list-ref/option alternatives 0)))
+          (define (evaluate-cons)
+            (bind-outcomes
+             (symbolic-evaluate fuel environment cons-alternative)
+             (lambda (alternative)
+               (symbolic-apply-list
+                fuel alternative
+                (if data?
+                    (list (field-from-data-list expression)
+                          (tail-from-data-list expression))
+                    (list (field-from-value-list expression element-type)
+                          (tail-from-value-list expression element-type)))))))
+          (cond
+           ((smt-true? nil-test)
+            (if nil-alternative
+                (symbolic-evaluate fuel environment nil-alternative)
+                error-outcomes))
+           ((smt-false? nil-test)
+            (if cons-alternative
+                (evaluate-cons)
+                error-outcomes))
+           (else
+            (let* ((nil-branch
+                    (if nil-alternative
+                        (list
+                         (cons
+                          nil-test
+                          (symbolic-evaluate
+                           fuel environment nil-alternative)))
+                        '()))
+                   (cons-branch
+                    (if cons-alternative
+                        (list
+                         (cons
+                          (smt-not nil-test)
+                          (evaluate-cons)))
+                        '()))
+                   (branches (append cons-branch nil-branch)))
+              (branch-outcomes
+               branches
+               (list (smt-not (smt-any (map car branches)))))))))))
+
+  (define (case-pair-data-list fuel environment expression alternatives)
+    (if (> (length alternatives) 2)
+        error-outcomes
+        (let* ((nil-test (smt-is-ctor "DPNil" expression))
+               (nil-alternative (list-ref/option alternatives 1))
+               (cons-alternative (list-ref/option alternatives 0)))
+          (define (evaluate-cons)
+            (bind-outcomes
+             (symbolic-evaluate fuel environment cons-alternative)
+             (lambda (alternative)
+               (symbolic-apply-list
+                fuel alternative
+                (list
+                 (sym-value-constant
+                  (sym-constant-pair-data
+                   (smt-app "dpKey" (list expression))
+                   (smt-app "dpValue" (list expression))))
+                 (sym-value-constant
+                  (sym-constant-pair-data-list
+                   (smt-app "dpTail" (list expression)))))))))
+          (cond
+           ((smt-true? nil-test)
+            (if nil-alternative
+                (symbolic-evaluate fuel environment nil-alternative)
+                error-outcomes))
+           ((smt-false? nil-test)
+            (if cons-alternative (evaluate-cons) error-outcomes))
+           (else
+            (let* ((nil-branch
+                    (if nil-alternative
+                        (list
+                         (cons nil-test
+                               (symbolic-evaluate
+                                fuel environment nil-alternative)))
+                        '()))
+                   (cons-branch
+                    (if cons-alternative
+                        (list (cons (smt-not nil-test) (evaluate-cons)))
+                        '()))
+                   (branches (append cons-branch nil-branch)))
+              (branch-outcomes
+               branches
+               (list (smt-not (smt-any (map car branches)))))))))))
 
   (define (case-pair fuel environment first second alternatives)
     (if (> (length alternatives) 1)
@@ -818,105 +1082,162 @@
                  (symbolic-apply-list fuel function (list first second))))
               error-outcomes))))
 
-  (define (dynamic-case-branches fuel environment value alternatives)
-    (let* ((enumerated (enumerate-values alternatives))
+  ;; Expression construction records a conservative constructor set while
+  ;; sharing is enabled.  Reading that metadata is constant-time even when the
+  ;; symbolic value is a large DAG of joined recursive results.
+  (define (possible-val-constructors value)
+    (smt-known-val-constructors value))
+
+  (define (dynamic-case-branches fuel environment value alternatives
+                                 builtin-type)
+    (let* ((possible-constructors (possible-val-constructors value))
+           (possible?
+            (lambda (constructor)
+              (or (not possible-constructors)
+                  (member constructor possible-constructors))))
+           (enumerated (enumerate-values alternatives))
            (tag-covered
             (lambda (tag) (covered-tag-expression enumerated tag)))
-           (bool-tag
-            (smt-ite (smt-app "unVBool" (list value))
-                     (smt-int 1) (smt-int 0)))
+           (bool-expression (smt-app "unVBool" (list value)))
            (bool-branches
-            (if (> (length alternatives) 2) '()
+            (if (or (not (possible? "VBool"))
+                    (> (length alternatives) 2))
+                '()
                 (map (lambda (entry)
                        (cons
                         (smt-all
                          (list (smt-is-ctor "VBool" value)
-                               (smt-eq bool-tag (smt-int (car entry)))))
+                               (bool-case-condition
+                                bool-expression (car entry))))
                         (symbolic-evaluate fuel environment (cdr entry))))
                      enumerated)))
            (bool-error
-            (if (> (length alternatives) 2)
-                (smt-is-ctor "VBool" value)
-                (smt-and (smt-is-ctor "VBool" value)
-                         (smt-not (tag-covered bool-tag)))))
+            (cond
+             ((not (possible? "VBool")) smt-false)
+             ((> (length alternatives) 2)
+              (smt-is-ctor "VBool" value))
+             (else
+              (smt-and (smt-is-ctor "VBool" value)
+                       (smt-not
+                        (bool-case-covered
+                         alternatives bool-expression))))))
            (unit-alternative (list-ref/option alternatives 0))
            (unit-branches
-            (if (or (> (length alternatives) 1) (not unit-alternative)) '()
+            (if (or (not (possible? "VUnit"))
+                    (> (length alternatives) 1) (not unit-alternative))
+                '()
                 (list
                  (cons (smt-is-ctor "VUnit" value)
                        (symbolic-evaluate fuel environment unit-alternative)))))
            (unit-error
-            (if (> (length alternatives) 1)
-                (smt-is-ctor "VUnit" value)
-                (smt-and (smt-is-ctor "VUnit" value)
-                         (smt-not (smt-any (map car unit-branches))))))
+            (cond
+             ((not (possible? "VUnit")) smt-false)
+             ((> (length alternatives) 1)
+              (smt-is-ctor "VUnit" value))
+             (else
+              (smt-and (smt-is-ctor "VUnit" value)
+                       (smt-not (smt-any (map car unit-branches)))))))
            (integer-value (smt-app "unVInt" (list value)))
            (integer-branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-all
-                 (list (smt-is-ctor "VInt" value)
-                       (nonnegative-guard integer-value)
-                       (smt-eq integer-value (smt-int (car entry)))))
-                (symbolic-evaluate fuel environment (cdr entry))))
-             enumerated))
+            (if (not (possible? "VInt"))
+                '()
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-all
+                     (list (smt-is-ctor "VInt" value)
+                           (nonnegative-guard integer-value)
+                           (smt-eq integer-value (smt-int (car entry)))))
+                    (symbolic-evaluate fuel environment (cdr entry))))
+                 enumerated)))
            (integer-error
-            (smt-and
-             (smt-is-ctor "VInt" value)
-             (smt-not
-              (smt-and (nonnegative-guard integer-value)
-                       (tag-covered integer-value)))))
+            (if (not (possible? "VInt"))
+                smt-false
+                (smt-and
+                 (smt-is-ctor "VInt" value)
+                 (smt-not
+                  (smt-and (nonnegative-guard integer-value)
+                           (tag-covered integer-value))))))
            (value-list (smt-app "unVList" (list value)))
+           (value-list-element-type
+            (and (pair? builtin-type) (eq? (car builtin-type) 'list)
+                 (cadr builtin-type)))
            (list-parts
-            (dynamic-list-case-parts
-             fuel environment value value-list alternatives #f))
+            (if (possible? "VList")
+                (dynamic-list-case-parts
+                 fuel environment value value-list alternatives #f
+                 value-list-element-type)
+                (cons '() smt-false)))
            (data-list (smt-app "unVDataList" (list value)))
            (data-list-parts
-            (dynamic-list-case-parts
-             fuel environment value data-list alternatives #t))
+            (if (possible? "VDataList")
+                (dynamic-list-case-parts
+                 fuel environment value data-list alternatives #t 'data)
+                (cons '() smt-false)))
+           (pair-data-list
+            (smt-app "unVPairDataList" (list value)))
+           (pair-data-list-parts
+            (if (possible? "VPairDataList")
+                (dynamic-pair-data-list-case-parts
+                 fuel environment value pair-data-list alternatives)
+                (cons '() smt-false)))
            (pair-parts
-            (dynamic-pair-case-parts fuel environment value alternatives #f))
+            (if (possible? "VPair")
+                (dynamic-pair-case-parts
+                 fuel environment value alternatives #f builtin-type)
+                (cons '() smt-false)))
            (pair-data-parts
-            (dynamic-pair-case-parts fuel environment value alternatives #t))
+            (if (possible? "VPairData")
+                (dynamic-pair-case-parts
+                 fuel environment value alternatives #t
+                 '(pair data data))
+                (cons '() smt-false)))
            (constructor-tag (smt-app "vConstrTag" (list value)))
            (constructor-branches
-            (map
-             (lambda (entry)
-               (cons
-                (smt-all
-                 (list (smt-is-ctor "VConstr" value)
-                       (smt-eq constructor-tag (smt-int (car entry)))))
-                (bind-outcomes
-                 (symbolic-evaluate fuel environment (cdr entry))
-                 (lambda (alternative)
-                   (symbolic-apply-value-list
-                    fuel fuel alternative
-                    (smt-app "vConstrFields" (list value)))))))
-             enumerated))
+            (if (not (possible? "VConstr"))
+                '()
+                (map
+                 (lambda (entry)
+                   (cons
+                    (smt-all
+                     (list (smt-is-ctor "VConstr" value)
+                           (smt-eq constructor-tag (smt-int (car entry)))))
+                    (bind-outcomes
+                     (symbolic-evaluate fuel environment (cdr entry))
+                     (lambda (alternative)
+                       (symbolic-apply-value-list
+                        fuel (constructor-field-unfold-fuel fuel) alternative
+                        (smt-app "vConstrFields" (list value)))))))
+                 enumerated)))
            (constructor-error
-            (smt-and (smt-is-ctor "VConstr" value)
-                     (smt-not (tag-covered constructor-tag))))
+            (if (not (possible? "VConstr"))
+                smt-false
+                (smt-and (smt-is-ctor "VConstr" value)
+                         (smt-not (tag-covered constructor-tag)))))
            (unsupported-error
             (smt-any
              (map (lambda (name) (smt-is-ctor name value))
-                  '("VBytes" "VString" "VData" "VPairDataList"
-                    "VArray" "VG1" "VG2" "VMlResult"))))
+                  (filter
+                   possible?
+                   '("VBytes" "VString" "VData" "VArray"
+                     "VG1" "VG2" "VMlResult")))))
            (branches
             (append bool-branches unit-branches integer-branches
                     (car list-parts) (car data-list-parts)
+                    (car pair-data-list-parts)
                     (car pair-parts) (car pair-data-parts)
                     constructor-branches))
            (errors
             (list bool-error unit-error integer-error
                   (cdr list-parts) (cdr data-list-parts)
+                  (cdr pair-data-list-parts)
                   (cdr pair-parts) (cdr pair-data-parts)
                   constructor-error unsupported-error)))
       (branch-outcomes branches errors)))
 
   ;; Return (branches . error-expression).
   (define (dynamic-list-case-parts fuel environment wrapped list-value
-                                   alternatives data?)
+                                   alternatives data? element-type)
     (let ((wrapper-name (if data? "VDataList" "VList"))
           (nil-name (if data? "DNil" "VNil")))
       (if (> (length alternatives) 2)
@@ -947,15 +1268,64 @@
                             (if data?
                                 (list (field-from-data-list list-value)
                                       (tail-from-data-list list-value))
-                                (list (field-from-value-list list-value)
-                                      (tail-from-value-list list-value))))))))
+                                (list
+                                 (field-from-value-list
+                                  list-value element-type)
+                                 (tail-from-value-list
+                                  list-value element-type))))))))
                       '()))
                  (branches (append cons-branch nil-branch)))
             (cons branches
                   (smt-and (smt-is-ctor wrapper-name wrapped)
                            (smt-not (smt-any (map car branches)))))))))
 
-  (define (dynamic-pair-case-parts fuel environment value alternatives data?)
+  ;; Return (branches . error-expression).  Pair-data lists use their own
+  ;; first-order representation: each cons head is exposed to UPLC as a
+  ;; PairData value and the tail remains a PairDataList.
+  (define (dynamic-pair-data-list-case-parts
+           fuel environment wrapped list-value alternatives)
+    (if (> (length alternatives) 2)
+        (cons '() (smt-is-ctor "VPairDataList" wrapped))
+        (let* ((nil-alternative (list-ref/option alternatives 1))
+               (cons-alternative (list-ref/option alternatives 0))
+               (nil-branch
+                (if nil-alternative
+                    (list
+                     (cons
+                      (smt-all
+                       (list (smt-is-ctor "VPairDataList" wrapped)
+                             (smt-is-ctor "DPNil" list-value)))
+                      (symbolic-evaluate fuel environment nil-alternative)))
+                    '()))
+               (cons-branch
+                (if cons-alternative
+                    (list
+                     (cons
+                      (smt-all
+                       (list (smt-is-ctor "VPairDataList" wrapped)
+                             (smt-not (smt-is-ctor "DPNil" list-value))))
+                      (bind-outcomes
+                       (symbolic-evaluate fuel environment cons-alternative)
+                       (lambda (alternative)
+                         (symbolic-apply-list
+                          fuel alternative
+                          (list
+                           (sym-value-constant
+                            (sym-constant-pair-data
+                             (smt-app "dpKey" (list list-value))
+                             (smt-app "dpValue" (list list-value))))
+                           (sym-value-constant
+                            (sym-constant-pair-data-list
+                             (smt-app "dpTail" (list list-value))))))))))
+                    '()))
+               (branches (append cons-branch nil-branch)))
+          (cons branches
+                (smt-and
+                 (smt-is-ctor "VPairDataList" wrapped)
+                 (smt-not (smt-any (map car branches))))))))
+
+  (define (dynamic-pair-case-parts fuel environment value alternatives data?
+                                   builtin-type)
     (let ((constructor-name (if data? "VPairData" "VPair")))
       (if (> (length alternatives) 1)
           (cons '() (smt-is-ctor constructor-name value))
@@ -983,9 +1353,15 @@
                                     (smt-app "pdsnd" (list value)))))
                                  (list
                                   (sym-value-dynamic
-                                   (smt-app "vfst" (list value)))
+                                   (smt-app "vfst" (list value))
+                                   (and (pair? builtin-type)
+                                        (eq? (car builtin-type) 'pair)
+                                        (cadr builtin-type)))
                                   (sym-value-dynamic
-                                   (smt-app "vsnd" (list value))))))))))))
+                                   (smt-app "vsnd" (list value))
+                                   (and (pair? builtin-type)
+                                        (eq? (car builtin-type) 'pair)
+                                        (caddr builtin-type))))))))))))
                   (cons branches
                         (smt-and (smt-is-ctor constructor-name value)
                                  (smt-not (smt-any (map car branches)))))))))))
@@ -1001,7 +1377,8 @@
                   alternatives))
       ((dynamic)
        (dynamic-case-branches fuel environment (vector-ref value 1)
-                              alternatives))
+                              alternatives
+                              (symbolic-value-builtin-type value)))
       ((constant)
        (let ((constant (vector-ref value 1)))
          (case (sym-constant-tag constant)
@@ -1012,12 +1389,15 @@
                                     alternatives))
            ((constant-list)
             (case-list fuel environment (vector-ref constant 1)
-                       alternatives #f))
+                       alternatives #f (vector-ref constant 3)))
            ((data-list)
             (case-list fuel environment (vector-ref constant 1)
-                       alternatives #t))
+                       alternatives #t 'data))
+           ((pair-data-list)
+            (case-pair-data-list
+             fuel environment (vector-ref constant 1) alternatives))
            ((pair-data)
-            (case-pair
+           (case-pair
              fuel environment
              (sym-value-constant
               (sym-constant-data (vector-ref constant 1)))
@@ -1029,9 +1409,13 @@
 
   ;;; ---- Saturated builtin boundary --------------------------------------
 
-  (define (symbolic-evaluate-saturated-builtin builtin arguments)
-    (or (evaluate-static-builtin builtin arguments)
-        (symbolic-evaluate-builtin builtin arguments)))
+  (define symbolic-evaluate-saturated-builtin
+    (case-lambda
+      ((builtin arguments)
+       (symbolic-evaluate-saturated-builtin builtin arguments 32))
+      ((builtin arguments fuel)
+       (or (evaluate-static-builtin builtin arguments)
+           (symbolic-evaluate-builtin builtin arguments fuel)))))
 
   ;; The full symbolic dispatcher follows below.  Keeping the boundary above
   ;; separate makes it testable that every supported ground call uses CEK.
@@ -1224,15 +1608,20 @@
       (let* ((otherwise (car arguments))
              (then-value (cadr arguments))
              (condition (caddr arguments))
-             (projected (project-bool condition)))
+             (projected (project-bool condition))
+             ;; Normalize before splitting control flow.  Besides ordinary
+             ;; constant folding, this prevents the evaluator from entering a
+             ;; branch whose accumulated symbolic condition is already false.
+             (condition-expression
+              (smt-simplify-bool (projection-value projected))))
         (list
          (outcome-ok
           (smt-and (projection-guard projected)
-                   (projection-value projected))
+                   condition-expression)
           then-value)
          (outcome-ok
           (smt-and (projection-guard projected)
-                   (smt-not (projection-value projected)))
+                   (smt-not condition-expression))
           otherwise)
          (outcome-error (smt-not (projection-guard projected))))))
      ((and (string=? name "chooseUnit") (= (length arguments) 2))
@@ -1274,126 +1663,213 @@
                    (projection-guard data-pair)))))))
      (else #f)))
 
+  (define (symbolic-choose-list arguments)
+    (let* ((cons-case (car arguments))
+           (nil-case (cadr arguments))
+           (values (caddr arguments))
+           (data-list (project-data-list values))
+           (pair-data-list (project-pair-data-list values))
+           (constant-list (project-constant-list values))
+           (nil-outcome
+            (outcome-ok
+             (smt-and (projection-guard constant-list)
+                      (smt-is-ctor "VNil"
+                                   (projection-value constant-list)))
+             nil-case))
+           (cons-outcome
+            (outcome-ok
+             (smt-and (projection-guard constant-list)
+                      (smt-not
+                       (smt-is-ctor "VNil"
+                                    (projection-value constant-list))))
+             cons-case)))
+      (append
+       (list
+        (outcome-ok
+         (smt-and (projection-guard data-list)
+                  (smt-is-ctor "DNil" (projection-value data-list)))
+         nil-case)
+        (outcome-ok
+         (smt-and (projection-guard data-list)
+                  (smt-not
+                   (smt-is-ctor "DNil" (projection-value data-list))))
+         cons-case)
+        (outcome-ok
+         (smt-and (projection-guard pair-data-list)
+                  (smt-is-ctor "DPNil" (projection-value pair-data-list)))
+         nil-case)
+        (outcome-ok
+         (smt-and (projection-guard pair-data-list)
+                  (smt-not
+                   (smt-is-ctor "DPNil"
+                                (projection-value pair-data-list))))
+         cons-case))
+       (constant-list-branches
+        (known-symbolic-constant-list-length values)
+        nil-outcome cons-outcome)
+       (list
+        (outcome-error
+         (smt-not
+          (smt-or (projection-guard data-list)
+                  (smt-or (projection-guard pair-data-list)
+                          (projection-guard constant-list)))))))))
+
+  (define (symbolic-mk-cons arguments)
+    (let* ((tail (car arguments))
+           (head (cadr arguments))
+           (data-list (project-data-list tail))
+           (head-data (project-data head))
+           (pair-data-list (project-pair-data-list tail))
+           (head-pair-data (project-pair-data head))
+           (constant-list (project-constant-list tail))
+           (head-value (project-constant-value head))
+           (tail-type (symbolic-value-builtin-type tail))
+           (tail-element-type
+            (and (pair? tail-type) (eq? (car tail-type) 'list)
+                 (cadr tail-type)))
+           (head-type (symbolic-value-builtin-type head))
+           (data-ok
+            (smt-and (projection-guard data-list)
+                     (projection-guard head-data)))
+           (pair-data-ok
+            (smt-and (projection-guard pair-data-list)
+                     (projection-guard head-pair-data)))
+           (constant-shape-ok
+            (smt-and (projection-guard constant-list)
+                     (projection-guard head-value)))
+           (constant-type-known? (and tail-element-type head-type #t))
+           (constant-type-ok?
+            (and constant-type-known?
+                 (equal? tail-element-type head-type)))
+           (constant-ok
+            (if constant-type-ok? constant-shape-ok smt-false))
+           (constant-type-error
+            (if (and constant-type-known? (not constant-type-ok?))
+                constant-shape-ok smt-false))
+           (constant-type-timeout
+            (if constant-type-known? smt-false constant-shape-ok))
+           (recognized-shape
+            (smt-or data-ok (smt-or pair-data-ok constant-shape-ok))))
+      (list
+       (outcome-ok
+        data-ok
+        (sym-value-constant
+         (sym-constant-data-list
+          (smt-app "DCons"
+                   (list (projection-value head-data)
+                         (projection-value data-list))))))
+       (outcome-ok
+        pair-data-ok
+        (sym-value-constant
+         (sym-constant-pair-data-list
+          (smt-app "DPCons"
+                   (list (car (projection-value head-pair-data))
+                         (cdr (projection-value head-pair-data))
+                         (projection-value pair-data-list))))))
+       (outcome-ok
+        constant-ok
+        (constant-list-cons-value (projection-value head-value) tail))
+       (outcome-error constant-type-error)
+       (outcome-error (smt-not recognized-shape))
+       (outcome-timeout constant-type-timeout))))
+
+  (define (symbolic-list-accessor name arguments)
+    (let* ((values (car arguments))
+           (data-list (project-data-list values))
+           (pair-data-list (project-pair-data-list values))
+           (constant-list (project-constant-list values))
+           (constant-list-type (symbolic-value-builtin-type values))
+           (constant-element-type
+            (and (pair? constant-list-type)
+                 (eq? (car constant-list-type) 'list)
+                 (cadr constant-list-type)))
+           (data-nonempty
+            (smt-and (projection-guard data-list)
+                     (smt-not
+                      (smt-is-ctor "DNil" (projection-value data-list)))))
+           (pair-data-nonempty
+            (smt-and (projection-guard pair-data-list)
+                     (smt-not
+                      (smt-is-ctor "DPNil"
+                                   (projection-value pair-data-list)))))
+           (constant-nonempty
+            (smt-and (projection-guard constant-list)
+                     (smt-not
+                      (smt-is-ctor "VNil"
+                                   (projection-value constant-list)))))
+           (nonempty-error
+            (outcome-error
+             (smt-not
+              (smt-or data-nonempty
+                      (smt-or pair-data-nonempty constant-nonempty)))))
+           (projectable-error
+            (outcome-error
+             (smt-not
+              (smt-or (projection-guard data-list)
+                      (smt-or (projection-guard pair-data-list)
+                              (projection-guard constant-list)))))))
+      (cond
+       ((string=? name "headList")
+        (list
+         (outcome-ok
+          data-nonempty
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app "dhead" (list (projection-value data-list))))))
+         (outcome-ok
+          pair-data-nonempty
+          (sym-value-constant
+           (sym-constant-pair-data
+            (smt-app "dpKey" (list (projection-value pair-data-list)))
+            (smt-app "dpValue" (list (projection-value pair-data-list))))))
+         (outcome-ok
+          constant-nonempty
+          (sym-value-dynamic
+           (smt-app "vhead" (list (projection-value constant-list)))
+           constant-element-type))
+         nonempty-error))
+       ((string=? name "tailList")
+        (list
+         (outcome-ok
+          data-nonempty
+          (sym-value-constant
+           (sym-constant-data-list
+            (smt-app "dtail" (list (projection-value data-list))))))
+         (outcome-ok
+          pair-data-nonempty
+          (sym-value-constant
+           (sym-constant-pair-data-list
+            (smt-app "dpTail" (list (projection-value pair-data-list))))))
+         (outcome-ok constant-nonempty (constant-list-tail-value values))
+         nonempty-error))
+       (else
+        (list
+         (outcome-ok
+          (projection-guard data-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "DNil" (projection-value data-list)))))
+         (outcome-ok
+          (projection-guard pair-data-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "DPNil" (projection-value pair-data-list)))))
+         (outcome-ok
+          (projection-guard constant-list)
+          (sym-value-constant
+           (sym-constant-bool
+            (smt-is-ctor "VNil" (projection-value constant-list)))))
+         projectable-error)))))
+
   (define (symbolic-lists name arguments)
     (cond
      ((and (string=? name "chooseList") (= (length arguments) 3))
-      (let* ((cons-case (car arguments))
-             (nil-case (cadr arguments))
-             (values (caddr arguments))
-             (data-list (project-data-list values))
-             (constant-list (project-constant-list values))
-             (data-branches
-              (list
-               (outcome-ok
-                (smt-and (projection-guard data-list)
-                         (smt-is-ctor "DNil" (projection-value data-list)))
-                nil-case)
-               (outcome-ok
-                (smt-and (projection-guard data-list)
-                         (smt-not
-                          (smt-is-ctor "DNil" (projection-value data-list))))
-                cons-case)))
-             (nil-outcome
-              (outcome-ok
-               (smt-and (projection-guard constant-list)
-                        (smt-is-ctor "VNil"
-                                     (projection-value constant-list)))
-               nil-case))
-             (cons-outcome
-              (outcome-ok
-               (smt-and (projection-guard constant-list)
-                        (smt-not
-                         (smt-is-ctor "VNil"
-                                      (projection-value constant-list))))
-               cons-case)))
-        (append
-         data-branches
-         (constant-list-branches
-          (known-symbolic-constant-list-length values)
-          nil-outcome cons-outcome)
-         (list
-          (outcome-error
-           (smt-not
-            (smt-or (projection-guard data-list)
-                    (projection-guard constant-list))))))))
+      (symbolic-choose-list arguments))
      ((and (string=? name "mkCons") (= (length arguments) 2))
-      (let* ((tail (car arguments)) (head (cadr arguments))
-             (data-list (project-data-list tail))
-             (head-data (project-data head))
-             (constant-list (project-constant-list tail))
-             (head-value (project-constant-value head))
-             (data-ok
-              (smt-and (projection-guard data-list)
-                       (projection-guard head-data)))
-             (constant-ok
-              (smt-and (projection-guard constant-list)
-                       (projection-guard head-value))))
-        (list
-         (outcome-ok
-          data-ok
-          (sym-value-constant
-           (sym-constant-data-list
-            (smt-app "DCons"
-                     (list (projection-value head-data)
-                           (projection-value data-list))))))
-         (outcome-ok
-          constant-ok
-          (constant-list-cons-value (projection-value head-value) tail))
-         (outcome-error (smt-not (smt-or data-ok constant-ok))))))
+      (symbolic-mk-cons arguments))
      ((and (member name '("headList" "tailList" "nullList"))
            (= (length arguments) 1))
-      (let* ((values (car arguments))
-             (data-list (project-data-list values))
-             (constant-list (project-constant-list values))
-             (data-nonempty
-              (smt-and (projection-guard data-list)
-                       (smt-not
-                        (smt-is-ctor "DNil" (projection-value data-list)))))
-             (constant-nonempty
-              (smt-and (projection-guard constant-list)
-                       (smt-not
-                        (smt-is-ctor "VNil"
-                                     (projection-value constant-list))))))
-        (cond
-         ((string=? name "headList")
-          (list
-           (outcome-ok
-            data-nonempty
-            (sym-value-constant
-             (sym-constant-data
-              (smt-app "dhead" (list (projection-value data-list))))))
-           (outcome-ok
-            constant-nonempty
-            (sym-value-dynamic
-             (smt-app "vhead" (list (projection-value constant-list)))))
-           (outcome-error
-            (smt-not (smt-or data-nonempty constant-nonempty)))))
-         ((string=? name "tailList")
-          (list
-           (outcome-ok
-            data-nonempty
-            (sym-value-constant
-             (sym-constant-data-list
-              (smt-app "dtail" (list (projection-value data-list))))))
-           (outcome-ok constant-nonempty (constant-list-tail-value values))
-           (outcome-error
-            (smt-not (smt-or data-nonempty constant-nonempty)))))
-         (else
-          (list
-           (outcome-ok
-            (projection-guard data-list)
-            (sym-value-constant
-             (sym-constant-bool
-              (smt-is-ctor "DNil" (projection-value data-list)))))
-           (outcome-ok
-            (projection-guard constant-list)
-            (sym-value-constant
-             (sym-constant-bool
-              (smt-is-ctor "VNil" (projection-value constant-list)))))
-           (outcome-error
-            (smt-not
-             (smt-or (projection-guard data-list)
-                     (projection-guard constant-list)))))))))
+      (symbolic-list-accessor name arguments))
      (else #f)))
 
   (define (symbolic-data-builtins name arguments)
@@ -1436,11 +1912,55 @@
           (project-integer tag) (project-data-list fields))
          sym-constant-data)))
      ((and (string=? name "mapData") (= (length arguments) 1))
-      (checked-constant
-       (projection-map
-        (lambda (pairs) (smt-app "DMap" (list pairs)))
-        (project-pair-data-list (car arguments)))
-       sym-constant-data))
+      (let* ((value (car arguments))
+             (pairs (project-pair-data-list value))
+             (generic (project-constant-list value))
+             (generic-type (symbolic-value-builtin-type value))
+             (generic-element-type
+              (and (pair? generic-type) (eq? (car generic-type) 'list)
+                   (cadr generic-type)))
+             (generic-type-known? (and generic-element-type #t))
+             (generic-type-ok?
+              (and generic-type-known?
+                   (equal? generic-element-type '(pair data data))))
+             (generic-shape-valid
+              (smt-and
+               (projection-guard generic)
+               (smt-app "vlist_pair_data"
+                        (list (projection-value generic)))))
+             (generic-valid
+              (if generic-type-ok? generic-shape-valid smt-false))
+             (generic-error
+              (cond
+               ((not generic-type-known?) smt-false)
+               (generic-type-ok?
+                (smt-and (projection-guard generic)
+                         (smt-not generic-shape-valid)))
+               (else (projection-guard generic))))
+             (generic-timeout
+              (if generic-type-known?
+                  smt-false (projection-guard generic)))
+             (recognized
+              (smt-or (projection-guard pairs)
+                      (projection-guard generic))))
+        (list
+         (outcome-ok
+          (projection-guard pairs)
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app "DMap" (list (projection-value pairs))))))
+         (outcome-ok
+          generic-valid
+          (sym-value-constant
+           (sym-constant-data
+            (smt-app
+             "DMap"
+             (list
+              (smt-app "vlist_to_dplist"
+                       (list (projection-value generic))))))))
+         (outcome-error generic-error)
+         (outcome-error (smt-not recognized))
+         (outcome-timeout generic-timeout))))
      ((and (string=? name "listData") (= (length arguments) 1))
       (checked-constant
        (projection-map
@@ -1474,13 +1994,17 @@
                 (value
                  (cond
                   ((string=? name "unConstrData")
-                   (sym-value-constant
-                    (sym-constant-pair-data
-                     (smt-app "DI"
-                              (list (smt-app "dataConstrTag" (list data))))
-                     (smt-app "DList"
-                              (list (smt-app "dataConstrFields"
-                                             (list data)))))))
+                   ;; UPLC unConstrData returns Pair Integer (List Data), not
+                   ;; Pair Data Data.  Preserve those component types so the
+                   ;; ordinary forced fstPair/sndPair followed by headList is
+                   ;; usable by ScriptContext decoders.
+                   (sym-value-pair
+                    (sym-value-constant
+                     (sym-constant-integer
+                      (smt-app "dataConstrTag" (list data))))
+                    (sym-value-constant
+                     (sym-constant-data-list
+                      (smt-app "dataConstrFields" (list data))))))
                   ((string=? name "unMapData")
                    (sym-value-constant
                     (sym-constant-pair-data-list
@@ -1619,31 +2143,46 @@
       (let* ((value (car arguments))
              (indices (cadr arguments))
              (bytes (caddr arguments))
+             (indices-type (symbolic-value-builtin-type indices))
+             (indices-element-type
+              (and (pair? indices-type) (eq? (car indices-type) 'list)
+                   (cadr indices-type)))
+             (indices-type-known? (and indices-element-type #t))
+             (indices-type-ok? (eq? indices-element-type 'integer))
              (projected
               (projection-map3
                (lambda (bytes indices value)
                  (vector bytes indices value))
                (project-bytes bytes) (project-constant-list indices)
                (project-bool value))))
-        (checked-continuation
-         projected
-         (lambda (values)
-           (let* ((bytes-expression (vector-ref values 0))
-                  (indices-expression (vector-ref values 1))
-                  (value-expression (vector-ref values 2))
-                  (defined
-                   (smt-app "uplc_writeBits_defined"
-                            (list bytes-expression indices-expression
-                                  value-expression))))
-             (list
-              (outcome-ok
-               defined
-               (sym-value-constant
-                (sym-constant-bytes
-                 (smt-app "uplc_writeBits"
-                          (list bytes-expression indices-expression
-                                value-expression)))))
-              (outcome-error (smt-not defined))))))))
+        (let ((guard (projection-guard projected)))
+          (append
+           (if indices-type-ok?
+               (let* ((values (projection-value projected))
+                      (bytes-expression (vector-ref values 0))
+                      (indices-expression (vector-ref values 1))
+                      (value-expression (vector-ref values 2))
+                      (defined
+                       (smt-app "uplc_writeBits_defined"
+                                (list bytes-expression indices-expression
+                                      value-expression))))
+                 (list
+                  (outcome-ok
+                   (smt-and guard defined)
+                   (sym-value-constant
+                    (sym-constant-bytes
+                     (smt-app "uplc_writeBits"
+                              (list bytes-expression indices-expression
+                                    value-expression)))))
+                  (outcome-error (smt-and guard (smt-not defined)))))
+               '())
+           (list
+            (outcome-error
+             (if (and indices-type-known? (not indices-type-ok?))
+                 guard smt-false))
+            (outcome-error (smt-not guard))
+            (outcome-timeout
+             (if indices-type-known? smt-false guard)))))))
      ((and (string=? name "replicateByte") (= (length arguments) 2))
       (let* ((byte (car arguments)) (count (cadr arguments))
              (projected
@@ -1719,36 +2258,117 @@
               (outcome-error (smt-not defined))))))))
      (else #f)))
 
-  (define (symbolic-list-array-builtins name arguments)
+  ;; `dropList` is an atomic UPLC builtin, but its symbolic argument can be an
+  ;; inductive SMT list.  Expanding it here keeps UPLC compilation free of an
+  ;; emitted recursive helper.  Crossing the finite structural frontier is a
+  ;; timeout outcome, never a fabricated successful value.
+  (define (bounded-list-drop nil-constructor tail-selector count values fuel)
+    ;; Keep COUNT fixed and advance an integer offset.  This is equivalent to
+    ;; repeatedly testing `(count - offset) <= 0`, but avoids materializing a
+    ;; linear chain of symbolic subtraction bindings in the rendered query.
+    (let loop ((offset 0) (current values) (remaining fuel))
+      (let ((stop
+             (smt-smart-or
+              (smt-le count (smt-int offset))
+              (smt-is-ctor nil-constructor current))))
+        (cond
+         ((smt-true? stop) (vector smt-true current))
+         ((= remaining 0) (vector stop current))
+         (else
+          (let ((rest
+                 (loop (+ offset 1)
+                       (smt-app tail-selector (list current))
+                       (- remaining 1))))
+            (vector
+             (smt-smart-or stop (vector-ref rest 0))
+             (smt-smart-ite stop current (vector-ref rest 1)))))))))
+
+  ;; Result is (guard completed value), or #f for a statically impossible
+  ;; projection.
+  (define (bounded-drop-result projected nil-constructor tail-selector fuel)
+    (let ((guard (projection-guard projected)))
+      (and
+       (not (smt-false? guard))
+       (let* ((arguments (projection-value projected))
+              (dropped
+               (bounded-list-drop
+                nil-constructor tail-selector
+                (car arguments) (cdr arguments) fuel)))
+         (vector guard (vector-ref dropped 0) (vector-ref dropped 1))))))
+
+  (define (bounded-drop-outcomes result make-value)
+    (if (not result)
+        '()
+        (let ((guard (vector-ref result 0))
+              (completed (vector-ref result 1))
+              (value (vector-ref result 2)))
+          (list
+           (outcome-ok (smt-smart-and guard completed)
+                       (make-value value))
+           (outcome-timeout
+            (smt-smart-and guard (smt-smart-not completed)))))))
+
+  (define (symbolic-list-array-builtins name arguments fuel)
     (cond
      ((and (string=? name "dropList") (= (length arguments) 2))
-      (let* ((values (car arguments)) (count (cadr arguments))
-             (constant-list
+      (let* ((unroll-fuel (if (integer? fuel) (min fuel 64) 32))
+             (values (car arguments)) (count (cadr arguments))
+             (constant-type (symbolic-value-builtin-type values))
+             (constant-element-type
+              (and (pair? constant-type) (eq? (car constant-type) 'list)
+                   (cadr constant-type)))
+             (constant-projection
               (projection-map2
-               (lambda (count values)
-                 (smt-app "vlist_drop" (list count values)))
+               cons
                (project-integer count) (project-constant-list values)))
-             (data-list
+             (data-projection
               (projection-map2
-               (lambda (count values)
-                 (smt-app "dlist_drop" (list count values)))
-               (project-integer count) (project-data-list values))))
-        (list
-         (outcome-ok
-          (projection-guard constant-list)
-          (sym-value-constant
-           (sym-constant-list (projection-value constant-list)
-                              length-unknown)))
-         (outcome-ok
-          (projection-guard data-list)
-          (sym-value-constant
-           (sym-constant-data-list (projection-value data-list))))
-         (outcome-error
-          (smt-not
-           (smt-or (projection-guard constant-list)
-                   (projection-guard data-list)))))))
+               cons
+               (project-integer count) (project-data-list values)))
+             (pair-data-projection
+              (projection-map2
+               cons
+               (project-integer count)
+               (project-pair-data-list values)))
+             (constant-result
+              (bounded-drop-result
+               constant-projection "VNil" "vtail" unroll-fuel))
+             (data-result
+              (bounded-drop-result
+               data-projection "DNil" "dtail" unroll-fuel))
+             (pair-data-result
+              (bounded-drop-result
+               pair-data-projection "DPNil" "dpTail" unroll-fuel)))
+        (append
+         (bounded-drop-outcomes
+          constant-result
+          (lambda (expression)
+            (sym-value-constant
+             (sym-constant-list
+              expression length-unknown constant-element-type))))
+         (bounded-drop-outcomes
+          data-result
+          (lambda (expression)
+            (sym-value-constant (sym-constant-data-list expression))))
+         (bounded-drop-outcomes
+          pair-data-result
+          (lambda (expression)
+            (sym-value-constant
+             (sym-constant-pair-data-list expression))))
+         (list
+          (outcome-error
+           (smt-smart-not
+            (smt-smart-or
+             (projection-guard constant-projection)
+             (smt-smart-or
+              (projection-guard data-projection)
+              (projection-guard pair-data-projection)))))))))
      ((and (string=? name "indexArray") (= (length arguments) 2))
       (let* ((index (car arguments)) (array (cadr arguments))
+             (array-type (symbolic-value-builtin-type array))
+             (array-element-type
+              (and (pair? array-type) (eq? (car array-type) 'array)
+                   (cadr array-type)))
              (projected
               (projection-map2 cons (project-array array)
                                (project-integer index))))
@@ -1768,7 +2388,8 @@
                in-range
                (sym-value-dynamic
                 (smt-app "vlist_index"
-                         (list index-expression array-expression))))
+                         (list index-expression array-expression))
+                array-element-type))
               (outcome-error (smt-not in-range))))))))
      ((and (string=? name "lengthOfArray") (= (length arguments) 1))
       (checked-constant
@@ -1777,17 +2398,910 @@
         (project-array (car arguments)))
        sym-constant-integer))
      ((and (string=? name "listToArray") (= (length arguments) 1))
-      (checked-constant
-       (project-constant-list (car arguments)) sym-constant-array))
+      (let* ((value (car arguments))
+             (type (symbolic-value-builtin-type value))
+             (element-type
+              (and (pair? type) (eq? (car type) 'list) (cadr type))))
+        (checked-constant
+         (project-constant-list value)
+         (lambda (expression)
+           (sym-constant-array expression element-type)))))
      (else #f)))
+
+  ;; CIP-153 Value is kept as its canonical Data map in the symbolic IR.
+  ;;
+  ;; Do not delegate symbolic Value operations to recursive SMT helpers.  Z3
+  ;; otherwise has to discover the same list frontier independently for every
+  ;; recursive helper in a query.  These routines construct a finite decision
+  ;; DAG instead.  A result always carries a `completed` expression: reaching
+  ;; a non-empty list after the selected compiler frontier becomes an explicit
+  ;; UPLC timeout outcome, never a fabricated builtin result or error.
+
+  (define value-min-quantity
+    (smt-int -170141183460469231731687303715884105728))
+  (define value-max-quantity
+    (smt-int 170141183460469231731687303715884105727))
+  (define value-empty-pairs (smt-app "DPNil" '()))
+  (define value-empty-bytes (smt-seq-empty "Bytes"))
+
+  (define current-value-builtin-unroll-limit
+    (make-parameter
+     20
+     (lambda (limit)
+       (unless (and (integer? limit) (exact? limit) (>= limit 0))
+         (assertion-violation
+          'current-value-builtin-unroll-limit
+          "Value builtin unroll limit must be a nonnegative exact integer"
+          limit))
+       limit)))
+
+  ;; Inner token-name maps and outer policy maps have different realistic
+  ;; widths. Keep a separate cap so a query can cover Ada + one policy while
+  ;; specializing each policy to one token name. The default preserves the
+  ;; historical single-frontier behavior.
+  (define current-value-token-unroll-limit
+    (make-parameter
+     20
+     (lambda (limit)
+       (unless (and (integer? limit) (exact? limit) (>= limit 0))
+         (assertion-violation
+          'current-value-token-unroll-limit
+          "Value token-map unroll limit must be a nonnegative exact integer"
+          limit))
+       limit)))
+
+  (define (value-smart-all expressions)
+    (fold-left smt-smart-and smt-true expressions))
+  (define (value-smart-any expressions)
+    (fold-left smt-smart-or smt-false expressions))
+  (define (value-pairs-empty? entries)
+    (smt-is-ctor "DPNil" entries))
+  (define (value-pair-key entries)
+    (smt-app "dpKey" (list entries)))
+  (define (value-pair-value entries)
+    (smt-app "dpValue" (list entries)))
+  (define (value-pair-tail entries)
+    (smt-app "dpTail" (list entries)))
+  (define (value-data-bytes datum)
+    (smt-app "dataBytes" (list datum)))
+  (define (value-data-integer datum)
+    (smt-app "dataInt" (list datum)))
+  (define (value-data-map datum)
+    (smt-app "dataMapEntries" (list datum)))
+  (define (value-data-map-expression entries)
+    (smt-app "DMap" (list entries)))
+  (define (value-bytes-data-expression bytes)
+    (smt-app "DB" (list bytes)))
+  (define (value-integer-data-expression integer)
+    (smt-app "DI" (list integer)))
+  (define (value-pair-cons key datum tail)
+    (smt-app "DPCons" (list key datum tail)))
+
+  ;; Key traversal itself is unrolled here.  Keep byte ordering factored
+  ;; through the shared byte comparator so one 32-byte lexicographic formula
+  ;; is not copied into every unrolled map step.  This helper is independent of
+  ;; the Value list recursion eliminated below.
+  (define (value-bytes-lt left right)
+    (smt-app "bytes_lt" (list left right)))
+
+  (define (value-quantity-valid quantity)
+    (value-smart-all
+     (list (smt-ne quantity (smt-int 0))
+           (smt-ge quantity value-min-quantity)
+           (smt-le quantity value-max-quantity))))
+  (define (value-sum-valid quantity)
+    (value-smart-all
+     (list (smt-ge quantity value-min-quantity)
+           (smt-le quantity value-max-quantity))))
+
+  ;; Bounded predicate: #(completed value).
+  (define (value-bounded-predicate completed value)
+    (vector completed value))
+  (define (value-bounded-predicate-completed result) (vector-ref result 0))
+  (define (value-bounded-predicate-value result) (vector-ref result 1))
+
+  ;; Bounded lookup: #(completed found value).  `found` is used by the outer
+  ;; currency-map scan; token lookup exposes only its integer result.
+  (define (value-bounded-lookup completed found value)
+    (vector completed found value))
+  (define (value-bounded-lookup-completed result) (vector-ref result 0))
+  (define (value-bounded-lookup-found result) (vector-ref result 1))
+  (define (value-bounded-lookup-value result) (vector-ref result 2))
+
+  ;; Bounded transform: #(completed defined value).  `defined` distinguishes
+  ;; a real builtin failure (for example signed-128 addition overflow) from a
+  ;; frontier timeout.
+  (define (value-bounded-transform completed defined value)
+    (vector completed defined value))
+  (define (value-bounded-transform-completed result) (vector-ref result 0))
+  (define (value-bounded-transform-defined result) (vector-ref result 1))
+  (define (value-bounded-transform-value result) (vector-ref result 2))
+
+  (define (value-structural-fuel fuel)
+    ;; Value traversal has an explicit cap independent of CEK fuel.
+    (min
+     (current-value-builtin-unroll-limit)
+     fuel))
+
+  (define (value-token-structural-fuel outer-fuel)
+    (min outer-fuel (current-value-token-unroll-limit)))
+
+  (define (bounded-value-token-map-valid entries fuel)
+    (let loop ((current entries)
+               (previous value-empty-bytes)
+               (has-previous? #f)
+               (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((key-data (value-pair-key current))
+                   (quantity-data (value-pair-value current))
+                   (key (value-data-bytes key-data))
+                   (quantity (value-data-integer quantity-data))
+                   (local-valid
+                    (value-smart-all
+                     (list
+                      (smt-is-ctor "DB" key-data)
+                      (smt-le (smt-seq-length key) (smt-int 32))
+                      (smt-is-ctor "DI" quantity-data)
+                      (value-quantity-valid quantity)
+                      (if has-previous?
+                          (value-bytes-lt previous key)
+                          smt-true))))
+                   (rest
+                    (loop (value-pair-tail current) key #t (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-valid (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? (smt-smart-not local-valid) rest-completed))
+               (smt-smart-or
+                empty? (smt-smart-and local-valid rest-valid))))))))
+
+  (define (bounded-value-outer-map-valid entries fuel)
+    (let loop ((current entries)
+               (previous value-empty-bytes)
+               (has-previous? #f)
+               (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((key-data (value-pair-key current))
+                   (token-map-data (value-pair-value current))
+                   (key (value-data-bytes key-data))
+                   (token-entries (value-data-map token-map-data))
+                   (local-valid
+                    (value-smart-all
+                     (list
+                      (smt-is-ctor "DB" key-data)
+                      (smt-le (smt-seq-length key) (smt-int 32))
+                      (smt-is-ctor "DMap" token-map-data)
+                      (smt-smart-not (value-pairs-empty? token-entries))
+                      (if has-previous?
+                          (value-bytes-lt previous key)
+                          smt-true))))
+                   (tokens
+                    (bounded-value-token-map-valid
+                     token-entries (value-token-structural-fuel fuel)))
+                   (rest
+                    (loop (value-pair-tail current) key #t (- remaining 1)))
+                   (tokens-completed
+                    (value-bounded-predicate-completed tokens))
+                   (tokens-valid (value-bounded-predicate-value tokens))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-valid (value-bounded-predicate-value rest))
+                   (entry-completed
+                    (smt-smart-or
+                     (smt-smart-not local-valid)
+                     (smt-smart-and
+                      tokens-completed
+                      (smt-smart-or
+                       (smt-smart-not tokens-valid) rest-completed))))
+                   (entry-valid
+                    (value-smart-all
+                     (list local-valid tokens-valid rest-valid))))
+              (value-bounded-predicate
+               (smt-smart-or empty? entry-completed)
+               (smt-smart-or empty? entry-valid)))))))
+
+  (define (bounded-value-data-valid datum fuel)
+    (let* ((map? (smt-is-ctor "DMap" datum))
+           (outer
+            (bounded-value-outer-map-valid (value-data-map datum) fuel)))
+      (value-bounded-predicate
+       (smt-smart-or
+        (smt-smart-not map?)
+        (value-bounded-predicate-completed outer))
+       (smt-smart-and map? (value-bounded-predicate-value outer)))))
+
+  (define (bounded-value-token-lookup entries token fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-lookup empty? smt-false (smt-int 0))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq key token))
+                   (before? (value-bytes-lt token key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed (value-bounded-lookup-completed rest))
+                   (rest-found (value-bounded-lookup-found rest))
+                   (rest-value (value-bounded-lookup-value rest)))
+              (value-bounded-lookup
+               (value-smart-any (list empty? equal? before? rest-completed))
+               (smt-smart-and
+                (smt-smart-not empty?)
+                (smt-smart-or
+                 equal?
+                 (smt-smart-and
+                  (smt-smart-not before?) rest-found)))
+               (smt-smart-ite
+                empty? (smt-int 0)
+                (smt-smart-ite
+                 equal?
+                 (value-data-integer (value-pair-value current))
+                 (smt-smart-ite before? (smt-int 0) rest-value)))))))))
+
+  (define (bounded-value-currency-lookup entries currency fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-lookup empty? smt-false value-empty-pairs)
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq key currency))
+                   (before? (value-bytes-lt currency key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed (value-bounded-lookup-completed rest))
+                   (rest-found (value-bounded-lookup-found rest))
+                   (rest-value (value-bounded-lookup-value rest)))
+              (value-bounded-lookup
+               (value-smart-any (list empty? equal? before? rest-completed))
+               (smt-smart-and
+                (smt-smart-not empty?)
+                (smt-smart-or
+                 equal?
+                 (smt-smart-and
+                  (smt-smart-not before?) rest-found)))
+               (smt-smart-ite
+                empty? value-empty-pairs
+                (smt-smart-ite
+                 equal?
+                 (value-data-map (value-pair-value current))
+                 (smt-smart-ite before? value-empty-pairs rest-value)))))))))
+
+  (define (bounded-value-lookup entries currency token fuel)
+    (let* ((currency-result
+            (bounded-value-currency-lookup entries currency fuel))
+           (found? (value-bounded-lookup-found currency-result))
+           (token-result
+            (bounded-value-token-lookup
+             (value-bounded-lookup-value currency-result) token
+             (value-token-structural-fuel fuel))))
+      (value-bounded-lookup
+       (smt-smart-and
+        (value-bounded-lookup-completed currency-result)
+        (smt-smart-or
+         (smt-smart-not found?)
+         (value-bounded-lookup-completed token-result)))
+       (smt-smart-and found? (value-bounded-lookup-found token-result))
+       (smt-smart-ite
+        found? (value-bounded-lookup-value token-result) (smt-int 0)))))
+
+  (define (bounded-value-token-union left right fuel)
+    (let loop ((left-current left)
+               (right-current right)
+               (remaining fuel))
+      (let ((left-empty? (value-pairs-empty? left-current))
+            (right-empty? (value-pairs-empty? right-current)))
+        (if (= remaining 0)
+            (value-bounded-transform
+             (smt-smart-or left-empty? right-empty?) smt-true
+             (smt-smart-ite left-empty? right-current left-current))
+            (let* ((left-key-data (value-pair-key left-current))
+                   (right-key-data (value-pair-key right-current))
+                   (left-key (value-data-bytes left-key-data))
+                   (right-key (value-data-bytes right-key-data))
+                   (equal? (smt-eq left-key right-key))
+                   (left-before? (value-bytes-lt left-key right-key))
+                   (quantity
+                    (smt-int-add
+                     (value-data-integer (value-pair-value left-current))
+                     (value-data-integer (value-pair-value right-current))))
+                   (local-defined
+                    (smt-smart-or
+                     (smt-smart-not equal?) (value-sum-valid quantity)))
+                   (next-left
+                    (smt-smart-ite
+                     equal? (value-pair-tail left-current)
+                     (smt-smart-ite
+                      left-before? (value-pair-tail left-current)
+                      left-current)))
+                   (next-right
+                    (smt-smart-ite
+                     equal? (value-pair-tail right-current)
+                     (smt-smart-ite
+                      left-before? right-current
+                      (value-pair-tail right-current))))
+                   (rest (loop next-left next-right (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-defined (value-bounded-transform-defined rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (equal-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     rest-value
+                     (value-pair-cons
+                      left-key-data
+                      (value-integer-data-expression quantity)
+                      rest-value)))
+                   (step-value
+                    (smt-smart-ite
+                     equal? equal-value
+                     (smt-smart-ite
+                      left-before?
+                      (value-pair-cons
+                       left-key-data (value-pair-value left-current)
+                       rest-value)
+                      (value-pair-cons
+                       right-key-data (value-pair-value right-current)
+                       rest-value))))
+                   (base? (smt-smart-or left-empty? right-empty?)))
+              (value-bounded-transform
+               (value-smart-any
+                (list base? (smt-smart-not local-defined) rest-completed))
+               (smt-smart-or
+                base? (smt-smart-and local-defined rest-defined))
+               (smt-smart-ite
+                left-empty? right-current
+                (smt-smart-ite right-empty? left-current step-value))))))))
+
+  (define (bounded-value-outer-union left right fuel)
+    (let loop ((left-current left)
+               (right-current right)
+               (remaining fuel))
+      (let ((left-empty? (value-pairs-empty? left-current))
+            (right-empty? (value-pairs-empty? right-current)))
+        (if (= remaining 0)
+            (value-bounded-transform
+             (smt-smart-or left-empty? right-empty?) smt-true
+             (smt-smart-ite left-empty? right-current left-current))
+            (let* ((left-key-data (value-pair-key left-current))
+                   (right-key-data (value-pair-key right-current))
+                   (left-key (value-data-bytes left-key-data))
+                   (right-key (value-data-bytes right-key-data))
+                   (equal? (smt-eq left-key right-key))
+                   (left-before? (value-bytes-lt left-key right-key))
+                   (inner
+                    (bounded-value-token-union
+                     (value-data-map (value-pair-value left-current))
+                     (value-data-map (value-pair-value right-current))
+                     (value-token-structural-fuel fuel)))
+                   (inner-completed
+                    (value-bounded-transform-completed inner))
+                   (inner-defined (value-bounded-transform-defined inner))
+                   (inner-value (value-bounded-transform-value inner))
+                   (next-left
+                    (smt-smart-ite
+                     equal? (value-pair-tail left-current)
+                     (smt-smart-ite
+                      left-before? (value-pair-tail left-current)
+                      left-current)))
+                   (next-right
+                    (smt-smart-ite
+                     equal? (value-pair-tail right-current)
+                     (smt-smart-ite
+                      left-before? right-current
+                      (value-pair-tail right-current))))
+                   (rest (loop next-left next-right (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-defined (value-bounded-transform-defined rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (local-failed
+                    (smt-smart-and
+                     equal?
+                     (smt-smart-and
+                      inner-completed (smt-smart-not inner-defined))))
+                   (local-ready
+                    (smt-smart-or
+                     (smt-smart-not equal?)
+                     (smt-smart-and inner-completed inner-defined)))
+                   (equal-value
+                    (smt-smart-ite
+                     (value-pairs-empty? inner-value)
+                     rest-value
+                     (value-pair-cons
+                      left-key-data (value-data-map-expression inner-value)
+                      rest-value)))
+                   (step-value
+                    (smt-smart-ite
+                     equal? equal-value
+                     (smt-smart-ite
+                      left-before?
+                      (value-pair-cons
+                       left-key-data (value-pair-value left-current)
+                       rest-value)
+                      (value-pair-cons
+                       right-key-data (value-pair-value right-current)
+                       rest-value))))
+                   (base? (smt-smart-or left-empty? right-empty?)))
+              (value-bounded-transform
+               (value-smart-any
+                (list base? local-failed
+                      (smt-smart-and local-ready rest-completed)))
+               (smt-smart-or
+                base? (smt-smart-and local-ready rest-defined))
+               (smt-smart-ite
+                left-empty? right-current
+                (smt-smart-ite right-empty? left-current step-value))))))))
+
+  (define (bounded-value-token-nonnegative entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((local
+                    (smt-ge
+                     (value-data-integer (value-pair-value current))
+                     (smt-int 0)))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? (smt-smart-not local) rest-completed))
+               (smt-smart-or
+                empty? (smt-smart-and local rest-value))))))))
+
+  (define (bounded-value-outer-nonnegative entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((inner
+                    (bounded-value-token-nonnegative
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (inner-completed
+                    (value-bounded-predicate-completed inner))
+                   (inner-value (value-bounded-predicate-value inner))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest))
+                   (inner-failed
+                    (smt-smart-and
+                     inner-completed (smt-smart-not inner-value)))
+                   (inner-ready
+                    (smt-smart-and inner-completed inner-value)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? inner-failed
+                      (smt-smart-and inner-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and inner-value rest-value))))))))
+
+  (define (bounded-value-token-contains source target fuel)
+    (let loop ((current target) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((token
+                    (value-data-bytes (value-pair-key current)))
+                   (source-quantity
+                    (bounded-value-token-lookup source token fuel))
+                   (comparison
+                    (smt-ge
+                     (value-bounded-lookup-value source-quantity)
+                     (value-data-integer (value-pair-value current))))
+                   (local-completed
+                    (value-bounded-lookup-completed source-quantity))
+                   (local-failed
+                    (smt-smart-and
+                     local-completed (smt-smart-not comparison)))
+                   (local-ready
+                    (smt-smart-and local-completed comparison))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? local-failed
+                      (smt-smart-and local-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and comparison rest-value))))))))
+
+  (define (bounded-value-outer-contains source target fuel)
+    (let loop ((current target) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-predicate empty? empty?)
+            (let* ((currency
+                    (value-data-bytes (value-pair-key current)))
+                   (source-currency
+                    (bounded-value-currency-lookup source currency fuel))
+                   (source-tokens
+                    (smt-smart-ite
+                     (value-bounded-lookup-found source-currency)
+                     (value-bounded-lookup-value source-currency)
+                     value-empty-pairs))
+                   (tokens
+                    (bounded-value-token-contains
+                     source-tokens
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (entry-completed
+                    (smt-smart-and
+                     (value-bounded-lookup-completed source-currency)
+                     (value-bounded-predicate-completed tokens)))
+                   (entry-value (value-bounded-predicate-value tokens))
+                   (entry-failed
+                    (smt-smart-and
+                     entry-completed (smt-smart-not entry-value)))
+                   (entry-ready
+                    (smt-smart-and entry-completed entry-value))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-predicate-completed rest))
+                   (rest-value (value-bounded-predicate-value rest)))
+              (value-bounded-predicate
+               (value-smart-any
+                (list empty? entry-failed
+                      (smt-smart-and entry-ready rest-completed)))
+               (smt-smart-or
+                empty? (smt-smart-and entry-value rest-value))))))))
+
+  (define (bounded-value-token-put token quantity entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (value-bounded-transform empty? smt-true
+                                     (smt-smart-ite
+                                      (smt-eq quantity (smt-int 0))
+                                      value-empty-pairs
+                                      (value-pair-cons
+                                       (value-bytes-data-expression token)
+                                       (value-integer-data-expression quantity)
+                                       value-empty-pairs)))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq token key))
+                   (before? (value-bytes-lt token key))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (new-entry
+                    (value-pair-cons
+                     (value-bytes-data-expression token)
+                     (value-integer-data-expression quantity)
+                     value-empty-pairs))
+                   (empty-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     value-empty-pairs new-entry))
+                   (equal-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     (value-pair-tail current)
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity)
+                      (value-pair-tail current))))
+                   (before-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     current
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity) current)))
+                   (after-value
+                    (value-pair-cons
+                     (value-pair-key current) (value-pair-value current)
+                     rest-value)))
+              (value-bounded-transform
+               (value-smart-any
+                (list empty? equal? before? rest-completed))
+               smt-true
+               (smt-smart-ite
+                empty? empty-value
+                (smt-smart-ite
+                 equal? equal-value
+                 (smt-smart-ite before? before-value after-value)))))))))
+
+  (define (bounded-value-outer-put currency token quantity entries fuel)
+    (let loop ((current entries) (remaining fuel))
+      (let ((empty? (value-pairs-empty? current)))
+        (if (= remaining 0)
+            (let ((new-entry
+                   (value-pair-cons
+                    (value-bytes-data-expression currency)
+                    (value-data-map-expression
+                     (value-pair-cons
+                      (value-bytes-data-expression token)
+                      (value-integer-data-expression quantity)
+                      value-empty-pairs))
+                    value-empty-pairs)))
+              (value-bounded-transform
+               empty? smt-true
+               (smt-smart-ite
+                (smt-eq quantity (smt-int 0)) value-empty-pairs new-entry)))
+            (let* ((key
+                    (value-data-bytes (value-pair-key current)))
+                   (equal? (smt-eq currency key))
+                   (before? (value-bytes-lt currency key))
+                   (inner
+                    (bounded-value-token-put
+                     token quantity
+                     (value-data-map (value-pair-value current))
+                     (value-token-structural-fuel fuel)))
+                   (inner-completed
+                    (value-bounded-transform-completed inner))
+                   (inner-value (value-bounded-transform-value inner))
+                   (rest
+                    (loop (value-pair-tail current) (- remaining 1)))
+                   (rest-completed
+                    (value-bounded-transform-completed rest))
+                   (rest-value (value-bounded-transform-value rest))
+                   (new-entry
+                    (value-pair-cons
+                     (value-bytes-data-expression currency)
+                     (value-data-map-expression
+                      (value-pair-cons
+                       (value-bytes-data-expression token)
+                       (value-integer-data-expression quantity)
+                       value-empty-pairs))
+                     value-empty-pairs))
+                   (empty-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     value-empty-pairs new-entry))
+                   (equal-value
+                    (smt-smart-ite
+                     (value-pairs-empty? inner-value)
+                     (value-pair-tail current)
+                     (value-pair-cons
+                      (value-bytes-data-expression currency)
+                      (value-data-map-expression inner-value)
+                      (value-pair-tail current))))
+                   (before-value
+                    (smt-smart-ite
+                     (smt-eq quantity (smt-int 0))
+                     current
+                     (value-pair-cons
+                      (value-bytes-data-expression currency)
+                      (value-data-map-expression
+                       (value-pair-cons
+                        (value-bytes-data-expression token)
+                        (value-integer-data-expression quantity)
+                        value-empty-pairs))
+                      current)))
+                   (after-value
+                    (value-pair-cons
+                     (value-pair-key current) (value-pair-value current)
+                     rest-value))
+                   (equal-completed
+                    (smt-smart-and equal? inner-completed))
+                   (after-completed
+                    (smt-smart-and
+                     (smt-smart-and
+                      (smt-smart-not equal?) (smt-smart-not before?))
+                     rest-completed)))
+              (value-bounded-transform
+               (value-smart-any
+                (list empty? before? equal-completed after-completed))
+               smt-true
+               (smt-smart-ite
+                empty? empty-value
+                (smt-smart-ite
+                 equal? equal-value
+                 (smt-smart-ite before? before-value after-value)))))))))
+
+  (define (value-transform-outcomes guard result make-value)
+    (let ((completed (value-bounded-transform-completed result))
+          (defined (value-bounded-transform-defined result))
+          (value (value-bounded-transform-value result)))
+      (list
+       (outcome-ok
+        (value-smart-all (list guard completed defined))
+        (make-value value))
+       (outcome-error
+        (smt-smart-or
+         (smt-smart-not guard)
+         (value-smart-all
+          (list guard completed (smt-smart-not defined)))))
+       (outcome-timeout
+        (smt-smart-and guard (smt-smart-not completed))))))
+
+  (define (symbolic-value-builtins name arguments fuel)
+    (let ((unroll-fuel (value-structural-fuel fuel)))
+    (cond
+     ((and (string=? name "unValueData") (= (length arguments) 1))
+      (let* ((data (project-data (car arguments)))
+             (expression (projection-value data))
+             (checked (bounded-value-data-valid expression unroll-fuel))
+             (typed (projection-guard data))
+             (completed (value-bounded-predicate-completed checked))
+             (valid (value-bounded-predicate-value checked)))
+        (list
+         (outcome-ok
+          (value-smart-all (list typed completed valid))
+          (sym-value-constant (sym-constant-value expression)))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (value-smart-all
+            (list typed completed (smt-smart-not valid)))))
+         (outcome-timeout
+          (smt-smart-and typed (smt-smart-not completed))))))
+     ((and (string=? name "valueData") (= (length arguments) 1))
+      (checked-constant
+       (project-value (car arguments)) sym-constant-data))
+     ((and (string=? name "lookupCoin") (= (length arguments) 3))
+      ;; CEK arguments are stored newest-first: Value, token, currency.
+      (let* ((value (project-value (car arguments)))
+             (token (project-bytes (cadr arguments)))
+             (currency (project-bytes (caddr arguments)))
+             (value-expression (projection-value value))
+             (token-expression (projection-value token))
+             (currency-expression (projection-value currency))
+             (defined
+              (smt-all
+               (list (projection-guard value)
+                     (projection-guard token)
+                     (projection-guard currency))))
+             (lookup
+              (bounded-value-lookup
+               (value-data-map value-expression)
+               currency-expression token-expression unroll-fuel))
+             (completed (value-bounded-lookup-completed lookup)))
+        (list
+         (outcome-ok
+          (smt-smart-and defined completed)
+          (sym-value-constant
+           (sym-constant-integer
+            (value-bounded-lookup-value lookup))))
+         (outcome-error (smt-smart-not defined))
+         (outcome-timeout
+          (smt-smart-and defined (smt-smart-not completed))))))
+     ((and (string=? name "unionValue") (= (length arguments) 2))
+      (let* ((right (project-value (car arguments)))
+             (left (project-value (cadr arguments)))
+             (left-expression (projection-value left))
+             (right-expression (projection-value right))
+             (typed
+              (smt-all
+               (list
+                (projection-guard left)
+                (projection-guard right))))
+             (merged
+              (bounded-value-outer-union
+               (value-data-map left-expression)
+               (value-data-map right-expression)
+               unroll-fuel)))
+        (value-transform-outcomes
+         typed merged
+         (lambda (entries)
+           (sym-value-constant
+            (sym-constant-value (value-data-map-expression entries)))))))
+     ((and (string=? name "valueContains") (= (length arguments) 2))
+      (let* ((right (project-value (car arguments)))
+             (left (project-value (cadr arguments)))
+             (left-expression (projection-value left))
+             (right-expression (projection-value right))
+             (typed
+              (smt-all
+               (list
+                (projection-guard left)
+                (projection-guard right))))
+             (left-entries (value-data-map left-expression))
+             (right-entries (value-data-map right-expression))
+             (left-domain
+              (bounded-value-outer-nonnegative left-entries unroll-fuel))
+             (right-domain
+              (bounded-value-outer-nonnegative right-entries unroll-fuel))
+             (contains
+              (bounded-value-outer-contains
+               left-entries right-entries unroll-fuel))
+             (left-completed
+              (value-bounded-predicate-completed left-domain))
+             (right-completed
+              (value-bounded-predicate-completed right-domain))
+             (left-valid (value-bounded-predicate-value left-domain))
+             (right-valid (value-bounded-predicate-value right-domain))
+             (domain-failed
+              (smt-smart-or
+               (smt-smart-and
+                left-completed (smt-smart-not left-valid))
+               (smt-smart-and
+                right-completed (smt-smart-not right-valid))))
+             (domain-ready
+              (value-smart-all
+               (list left-completed left-valid
+                     right-completed right-valid)))
+             (completed
+              (smt-smart-or
+               domain-failed
+               (smt-smart-and
+                domain-ready
+                (value-bounded-predicate-completed contains)))))
+        (list
+         (outcome-ok
+          (smt-smart-and typed
+                         (smt-smart-and domain-ready completed))
+          (sym-value-constant
+           (sym-constant-bool
+            (value-bounded-predicate-value contains))))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (smt-smart-and typed domain-failed)))
+         (outcome-timeout
+          (smt-smart-and typed (smt-smart-not completed))))))
+     ((and (string=? name "insertCoin") (= (length arguments) 4))
+      (let* ((value (project-value (car arguments)))
+             (quantity (project-integer (cadr arguments)))
+             (token (project-bytes (caddr arguments)))
+             (currency (project-bytes (cadddr arguments)))
+             (value-expression (projection-value value))
+             (quantity-expression (projection-value quantity))
+             (token-expression (projection-value token))
+             (currency-expression (projection-value currency))
+             (typed
+              (smt-all
+               (list
+                (projection-guard value)
+                (projection-guard quantity)
+                (projection-guard token)
+                (projection-guard currency))))
+             (arguments-defined
+              (smt-smart-or
+               (smt-eq quantity-expression (smt-int 0))
+               (value-smart-all
+                (list
+                 (smt-le (smt-seq-length currency-expression) (smt-int 32))
+                 (smt-le (smt-seq-length token-expression) (smt-int 32))
+                 (value-quantity-valid quantity-expression)))))
+             (put
+              (bounded-value-outer-put
+               currency-expression token-expression quantity-expression
+               (value-data-map value-expression) unroll-fuel))
+             (completed (value-bounded-transform-completed put)))
+        (list
+         (outcome-ok
+          (value-smart-all (list typed arguments-defined completed))
+          (sym-value-constant
+           (sym-constant-value
+            (value-data-map-expression
+             (value-bounded-transform-value put)))))
+         (outcome-error
+          (smt-smart-or
+           (smt-smart-not typed)
+           (smt-smart-and typed (smt-smart-not arguments-defined))))
+         (outcome-timeout
+          (value-smart-all
+           (list typed arguments-defined (smt-smart-not completed)))))))
+     (else #f))))
 
   (define unsupported-builtin-names
     '("sha2_256" "sha3_256" "blake2b_256"
       "verifyEd25519Signature" "serialiseData"
       "verifyEcdsaSecp256k1Signature" "verifySchnorrSecp256k1Signature"
       "keccak_256" "blake2b_224" "ripemd_160"
-      "insertCoin" "lookupCoin" "unionValue" "valueContains"
-      "valueData" "unValueData" "scaleValue"
+      "scaleValue"
       "bls12_381_G1_add" "bls12_381_G1_neg"
       "bls12_381_G1_scalarMul" "bls12_381_G1_equal"
       "bls12_381_G1_compress" "bls12_381_G1_uncompress"
@@ -1832,25 +3346,36 @@
   (define array-list-builtin-names
     '("dropList" "indexArray" "lengthOfArray" "listToArray"))
 
-  (define (symbolic-evaluate-builtin builtin arguments)
-    (let ((name (compiler-builtin-name builtin)))
-      (cond
-       ((member name integer-builtin-names)
-        (or (symbolic-integer-arithmetic name arguments) error-outcomes))
-       ((member name basic-byte-builtin-names)
-        (or (symbolic-basic-bytes name arguments) error-outcomes))
-       ((member name string-builtin-names)
-        (or (symbolic-strings name arguments) error-outcomes))
-       ((member name control-pair-builtin-names)
-        (or (symbolic-control-and-pairs name arguments) error-outcomes))
-       ((member name list-builtin-names)
-        (or (symbolic-lists name arguments) error-outcomes))
-       ((member name data-builtin-names)
-        (or (symbolic-data-builtins name arguments) error-outcomes))
-       ((member name advanced-byte-builtin-names)
-        (or (symbolic-advanced-bytes name arguments) error-outcomes))
-       ((member name array-list-builtin-names)
-        (or (symbolic-list-array-builtins name arguments) error-outcomes))
-       ((member name unsupported-builtin-names) timeout-outcomes)
-       (else error-outcomes))))
+  (define value-builtin-names
+    '("insertCoin" "lookupCoin" "unionValue" "valueContains" "valueData"
+      "unValueData"))
+
+  (define symbolic-evaluate-builtin
+    (case-lambda
+      ((builtin arguments) (symbolic-evaluate-builtin builtin arguments 32))
+      ((builtin arguments fuel)
+       (let ((name (compiler-builtin-name builtin)))
+         (cond
+          ((member name integer-builtin-names)
+           (or (symbolic-integer-arithmetic name arguments) error-outcomes))
+          ((member name basic-byte-builtin-names)
+           (or (symbolic-basic-bytes name arguments) error-outcomes))
+          ((member name string-builtin-names)
+           (or (symbolic-strings name arguments) error-outcomes))
+          ((member name control-pair-builtin-names)
+           (or (symbolic-control-and-pairs name arguments) error-outcomes))
+          ((member name list-builtin-names)
+           (or (symbolic-lists name arguments) error-outcomes))
+          ((member name data-builtin-names)
+           (or (symbolic-data-builtins name arguments) error-outcomes))
+          ((member name advanced-byte-builtin-names)
+           (or (symbolic-advanced-bytes name arguments) error-outcomes))
+          ((member name array-list-builtin-names)
+           (or (symbolic-list-array-builtins name arguments fuel)
+               error-outcomes))
+          ((member name value-builtin-names)
+           (or (symbolic-value-builtins name arguments fuel) error-outcomes))
+          ((member name unsupported-builtin-names) timeout-outcomes)
+          (else error-outcomes))))))
+
 )

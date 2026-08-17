@@ -3,7 +3,7 @@
 ;;; Prelude commands are Scheme S-expressions from
 ;;; (plutuss smt compiler prelude-forms).  This module never parses or stores
 ;;; SMT-LIB source text.  It ports Moist.SMT.UPLC.Prelude's named section
-;;; order and conservative 100000-node dependency scan.
+;;; order and sharing-aware dependency scan.
 (library (plutuss smt compiler prelude)
   (export
    compiler-prelude-section-order
@@ -23,10 +23,12 @@
     '(bytes-core
       string-core
       datatype-core
+      crypto-defaults
       integer-division-support
       bytes-validation
       string-validation
       data-validation
+      data-bounds
       integer-division-body
       bytes-ordering
       list
@@ -64,16 +66,18 @@
   (define section-command-keys
     '((bytes-core Bytes)
       (string-core UString)
-      (datatype-core
-       G1 G2 MlResult g1_default g2_default ml_default
-       datatype-declaration)
+      (datatype-core G1 G2 MlResult datatype-declaration)
+      (crypto-defaults g1_default g2_default ml_default)
       (integer-division-support same_sign abs_int)
-      (bytes-validation bytes_valid_at bytes_valid)
+      (bytes-validation
+       bytes_valid_at bytes_valid bytes_valid_bounded_at bytes_valid_bounded)
       (string-validation unicode_scalar ustring_valid_at ustring_valid)
       (data-validation data-validation-group)
+      (data-bounds data-bounds-group)
       (integer-division-body uplc_tdiv uplc_tmod uplc_div uplc_mod)
       (bytes-ordering bytes_lt_at bytes_lt bytes_le)
-      (list vlist_length dlist_length vlist_drop dlist_drop vlist_index)
+      (list vlist_length dlist_length vlist_drop dlist_drop vlist_index
+       dplist_length dplist_drop vlist_pair_data vlist_to_dplist)
       (utf8
        utf8_cont valid_utf8_at valid_utf8 utf8_encode_scalar
        uplc_encodeUtf8_at uplc_encodeUtf8 utf8_decode_scalar utf8_width
@@ -103,7 +107,19 @@
                            "malformed structural prelude command" form))
     (case (car form)
       ((declare-datatypes) 'datatype-declaration)
-      ((define-funs-rec) 'data-validation-group)
+      ((define-funs-rec)
+       (let ((first-name
+              (and (pair? (cdr form))
+                   (pair? (cadr form))
+                   (pair? (caadr form))
+                   (caaadr form))))
+         (case first-name
+           ((data_valid) 'data-validation-group)
+           ((data_bounded) 'data-bounds-group)
+           (else
+            (assertion-violation
+             'prelude-form-key
+             "unreviewed mutually recursive prelude group" form)))))
       ((define-sort declare-sort declare-const define-fun define-fun-rec)
        (unless (and (pair? (cdr form)) (symbol? (cadr form)))
          (assertion-violation 'prelude-form-key
@@ -175,14 +191,20 @@
   (define private-compiler-core-prelude-forms
     (append (private-prelude-section-forms 'bytes-core)
             (private-prelude-section-forms 'string-core)
-            (private-prelude-section-forms 'datatype-core)))
+            (private-prelude-section-forms 'datatype-core)
+            (private-prelude-section-forms 'crypto-defaults)))
 
   (define (fresh-core-prelude-forms)
     (copy-prelude-datum private-compiler-core-prelude-forms))
   (define (fresh-core-prelude-commands)
     (map smt-form (fresh-core-prelude-forms)))
+  (define (private-ordered-prelude-forms)
+    (fold-left
+     (lambda (forms section)
+       (append forms (private-prelude-section-forms section)))
+     '() private-compiler-prelude-section-order))
   (define (fresh-full-prelude-forms)
-    (copy-prelude-datum private-compiler-prelude-forms))
+    (copy-prelude-datum (private-ordered-prelude-forms)))
   (define (fresh-full-prelude-commands)
     (map smt-form (fresh-full-prelude-forms)))
 
@@ -198,7 +220,8 @@
   ;;; ---- Demand analysis -------------------------------------------------
 
   (define bytes-validation-names
-    '("bytes_valid_at" "bytes_valid"))
+    '("bytes_valid_at" "bytes_valid"
+      "bytes_valid_bounded_at" "bytes_valid_bounded"))
 
   (define string-validation-names
     '("unicode_scalar" "ustring_valid_at" "ustring_valid"))
@@ -206,6 +229,9 @@
   (define data-validation-names
     '("data_valid" "dlist_valid" "dplist_valid" "val_valid"
       "vlist_valid" "const_val_valid" "const_vlist_valid"))
+
+  (define data-bounds-names
+    '("data_bounded" "dlist_bounded" "dplist_bounded"))
 
   (define integer-division-names
     '("same_sign" "abs_int" "uplc_tdiv" "uplc_tmod" "uplc_div"
@@ -216,7 +242,11 @@
 
   (define list-names
     '("vlist_length" "dlist_length" "vlist_drop" "dlist_drop"
-      "vlist_index"))
+      "vlist_index" "dplist_length" "dplist_drop" "vlist_pair_data"
+      "vlist_to_dplist"))
+
+  (define (list-need name)
+    (and (string-member? name list-names) (string->symbol name)))
 
   (define utf8-names
     '("utf8_cont" "valid_utf8_at" "valid_utf8" "utf8_encode_scalar"
@@ -258,8 +288,10 @@
        "dpValue" "dpTail" "unVInt" "unVBytes" "unVString" "unVBool"
        "unVList" "unVDataList" "unVPairDataList" "vfst" "vsnd" "pdfst"
        "pdsnd" "unVData" "unVArray" "unVG1" "unVG2" "unVMlResult"
-       "vConstrTag" "vConstrFields" "vhead" "vtail" "g1_default"
-       "g2_default" "ml_default")))
+       "vConstrTag" "vConstrFields" "vhead" "vtail")))
+
+  (define crypto-default-names
+    '("g1_default" "g2_default" "ml_default"))
 
   (define coreless-names
     '("not" "and" "or" "=>" "=" "+" "-" "*" "div" "mod"
@@ -267,8 +299,10 @@
       "seq.extract"))
 
   (define all-needs
-    '(bytes-core string-core full-core bytes-validation string-validation
-      data-validation integer-division bytes-ordering list utf8
+    '(bytes-core string-core full-core crypto-defaults
+      bytes-validation string-validation
+      data-validation data-bounds
+      integer-division bytes-ordering list utf8
       advanced-bytes exp-mod))
 
   (define (string-member? value values)
@@ -299,12 +333,14 @@
      ((string-member? name data-validation-names)
       '(bytes-core string-core full-core bytes-validation
         string-validation data-validation))
+     ((string-member? name data-bounds-names)
+      '(bytes-core full-core bytes-validation data-bounds))
      ((string-member? name integer-division-names)
       '(integer-division))
      ((string-member? name bytes-ordering-names)
       '(bytes-core bytes-ordering))
-     ((string-member? name list-names)
-      '(full-core list))
+     ((list-need name)
+      => (lambda (need) (list 'full-core need)))
      ((string-member? name utf8-names)
       '(bytes-core string-core utf8))
      ((string-member? name advanced-bytes-names)
@@ -314,10 +350,27 @@
      ((or (string-member? name coreless-names)
           (string-prefix? "$u$" name))
       '())
+     ((string-member? name crypto-default-names)
+      '(full-core crypto-defaults))
      ((or (string-member? name datatype-core-names)
           (datatype-tester-name? name))
       '(full-core))
      (else all-needs)))
+
+  (define (needs-of-symbol-name name)
+    ;; An application head names an operation and must fail closed when it is
+    ;; unknown.  A bare symbol, however, is normally a user declaration or a
+    ;; let-bound variable and has no prelude dependency of its own.  Treating
+    ;; every such variable as an unknown operation caused every non-ground
+    ;; query to select the full prelude.
+    (cond
+     ((string-member? name crypto-default-names)
+      '(full-core crypto-defaults))
+     ((or (string-member? name datatype-core-names)
+          (string-member? name datatype-constructors)
+          (datatype-tester-name? name))
+      '(full-core))
+     (else '())))
 
   (define (direct-needs expression)
     (unless (smt-expr? expression)
@@ -329,13 +382,13 @@
        (let ((name (vector-ref expression 1)))
          (cond ((string=? name "(as seq.empty Bytes)") '(bytes-core))
                ((string=? name "(as seq.empty UString)") '(string-core))
-               (else (needs-of-name name)))))
+               (else (needs-of-symbol-name name)))))
       ((app) (needs-of-name (vector-ref expression 1)))
       ((bytes) '(bytes-core))
       ((string) '(string-core))
       ((data-lit data-list-lit data-pair-list-lit const-list-lit)
        '(full-core))
-      ((int bool ite) '())
+      ((int bool ite let) '())
       (else all-needs)))
 
   (define (expression-children expression)
@@ -344,30 +397,50 @@
       ((ite) (list (vector-ref expression 1)
                    (vector-ref expression 2)
                    (vector-ref expression 3)))
+      ((let) (list (vector-ref expression 2)
+                   (vector-ref expression 3)))
       (else '())))
 
   (define (compiler-prelude-needs expressions)
-    (let scan ((fuel 100000) (work expressions) (needs '()))
-      (cond ((null? work) needs)
-            ((= fuel 0) all-needs)
-            (else
-             (let ((expression (car work)))
-               (scan (- fuel 1)
-                     (append (expression-children expression) (cdr work))
-                     (needs-union needs (direct-needs expression))))))))
+    ;; Compiler expressions are DAGs.  Counting every incoming edge as a new
+    ;; visit made large, heavily shared queries exhaust the old 100000-step
+    ;; fallback and conservatively select the entire prelude, pulling unrelated
+    ;; builtin definitions into otherwise compact queries.
+    ;;
+    ;; Visit each expression node once.  The identity table also makes this
+    ;; traversal terminate defensively if malformed internal IR contains a
+    ;; cycle; checked input validation remains responsible for rejecting such
+    ;; IR before this compiler-only pass.
+    (let ((visited (make-eq-hashtable)))
+      (let scan ((work expressions) (needs '()))
+        (cond
+         ((null? work) needs)
+         ((hashtable-ref visited (car work) #f)
+          (scan (cdr work) needs))
+         (else
+          (let ((expression (car work)))
+            (hashtable-set! visited expression #t)
+            (scan (append (expression-children expression) (cdr work))
+                  (needs-union needs (direct-needs expression)))))))))
 
   (define (section-needed? needs section)
     (case section
       ((bytes-core) (or (memq 'bytes-core needs) (memq 'full-core needs)))
       ((string-core) (or (memq 'string-core needs) (memq 'full-core needs)))
       ((datatype-core) (memq 'full-core needs))
+      ((crypto-defaults) (memq 'crypto-defaults needs))
       ((integer-division-support integer-division-body)
        (memq 'integer-division needs))
       ((bytes-validation) (memq 'bytes-validation needs))
       ((string-validation) (memq 'string-validation needs))
       ((data-validation) (memq 'data-validation needs))
+      ((data-bounds) (memq 'data-bounds needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
-      ((list) (memq 'list needs))
+      ((list)
+       (or (memq 'list needs)
+           (exists (lambda (name)
+                     (memq (string->symbol name) needs))
+                   list-names)))
       ((utf8) (memq 'utf8 needs))
       ((advanced-bytes) (memq 'advanced-bytes needs))
       ((exp-mod) (memq 'exp-mod needs))
@@ -382,7 +455,15 @@
          (if (section-needed? needs section)
              (append forms
                      (copy-prelude-datum
-                      (private-prelude-section-forms section)))
+                      (let ((section-forms
+                             (private-prelude-section-forms section)))
+                        (if (and (eq? section 'list)
+                                 (not (memq 'list needs)))
+                            (filter
+                             (lambda (form)
+                               (memq (prelude-form-key form) needs))
+                             section-forms)
+                            section-forms))))
              forms))
        '() private-compiler-prelude-section-order)))
 

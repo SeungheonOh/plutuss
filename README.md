@@ -121,6 +121,12 @@ See [docs/SMT_COMPILER.md](docs/SMT_COMPILER.md) for the complete API,
 architecture, Flat-versus-text constant boundary, supported builtins,
 optimizations, examples, and porting guide.
 
+Recursive UPLC is evaluated with the same explicit fuel as the rest of the
+symbolic CEK machine. Fixpoint combinators are therefore unrolled into guarded
+SMT expressions; the compiler does not emit UPLC lambdas as native SMT
+recursive functions. A satisfiable model is a concrete path within that
+frontier, while an unsatisfiable result covers only the selected fuel.
+
 ## Legacy symbolic compiler
 
 The APIs below describe the repository's older `(plutuss compile)` /

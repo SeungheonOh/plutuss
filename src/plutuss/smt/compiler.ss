@@ -14,7 +14,11 @@
    smt-normalize-flat-query
    ;; symbolic declarations
    symbolic-integer symbolic-boolean symbolic-bytes symbolic-string
-   symbolic-data symbolic-value symbolic-constructor-tag
+   symbolic-data symbolic-arbitrary-data symbolic-data-shaped symbolic-data-list
+   symbolic-bounded-bytes symbolic-bounded-data symbolic-bounded-data-list
+   symbolic-data-composed
+   symbolic-data-pair-list
+   symbolic-value symbolic-constructor-tag
    symbolic-declaration? symbolic-declaration-name symbolic-declaration-sort
    symbolic-declaration-value symbolic-declaration-assumptions
    symbolic-declaration-with-assumptions
@@ -49,6 +53,8 @@
    compile-assertions-satisfiable-checked
    compile-assertion-queries-checked compile-uplc-query-checked
    compile-uplc-query-queries-checked
+   current-value-builtin-unroll-limit
+   current-value-token-unroll-limit
    ;; convenience compilation accepting closed named DSL terms
    smt-compile smt-compile-succeeds smt-compile-bool-true
    smt-compile-bool-equal smt-compile-int-equal smt-compile-error
@@ -74,6 +80,7 @@
           (plutuss smt solver)
           (plutuss smt compiler declarations)
           (plutuss smt compiler value)
+          (plutuss smt compiler evaluation)
           (plutuss smt compiler query)
           (plutuss smt compiler validation)
           (plutuss smt compiler checked))
@@ -203,9 +210,9 @@
                   (mixed-name->debruijn term constant-adapter)))
              (and (uplc-term-valid? lowered) lowered)))))
 
-  ;; Plutuss's conventional constant payload does not record whether it came
-  ;; from textual UPLC/DSL construction or Flat decoding.  These entry points
-  ;; make that choice explicit before the checked compiler sees the term.
+  ;; Keep source-specific entry points for API compatibility and so each
+  ;; frontend can perform its own validation.  Both preserve the same UPLC
+  ;; BuiltinType-directed constant semantics.
   (define (smt-normalize-text-term term)
     (normalize-term-with-constant-adapter
      term exact-constant-from-text-uplc))
@@ -213,9 +220,9 @@
     (normalize-term-with-constant-adapter
      term exact-constant-from-flat-uplc))
 
-  ;; Ordinary `(plutuss dsl)` and frontend terms use Moist text-parser
-  ;; semantics.  Flat-decoded terms must use `smt-normalize-flat-term` or one
-  ;; of the `smt-compile-flat-*` conveniences below.
+  ;; Flat-decoded terms should use `smt-normalize-flat-term` or one of the
+  ;; `smt-compile-flat-*` conveniences below, even though constant semantics
+  ;; are now intentionally identical at both boundaries.
   (define smt-normalize-term smt-normalize-text-term)
 
   (define (normalize-assertion-with-constant-adapter

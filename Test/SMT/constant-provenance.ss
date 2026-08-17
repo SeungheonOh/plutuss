@@ -38,8 +38,8 @@
 
 ;;; This is the canonical Flat encoding of UPLC 1.1.0's constant
 ;;; `(con (list data) [I 1])`.  Plutuss's Flat decoder necessarily returns the
-;;; conventional `(BuiltinType . value)` source shape; that shape alone cannot
-;;; say whether Moist should apply text-parser or Flat-decoder Const rules.
+;;; conventional `(BuiltinType . value)` source shape.  The BuiltinType must
+;;; determine the same runtime constant representation as textual UPLC.
 (define flat-list-data-bytes
   (hex->bytevector "010100374E97AE1101010001"))
 (define decoded-list-data
@@ -61,7 +61,7 @@
              'data-list)
 (check-equal 'flat-list-data-constructor
              (exact-const-tag (vector-ref flat-list-data 1))
-             'const-list)
+             'data-list)
 (check-equal 'default-is-explicit-text-semantics
              (smt-normalize-term decoded-list-data)
              (smt-normalize-text-term decoded-list-data))
@@ -93,7 +93,7 @@
   (cons 'malformed-pair-type
         (cons '(pair integer bool extra) (cons 1 #t)))))
 
-;;; Pair specialization has the same provenance distinction, recursively.
+;;; Pair specialization is likewise determined by its UPLC BuiltinType.
 (define raw-pair-data
   (vector 'con
           (cons '(pair data data)
@@ -105,7 +105,7 @@
 (check-equal 'flat-pair-data-constructor
              (exact-const-tag
               (vector-ref (smt-normalize-flat-term raw-pair-data) 1))
-             'pair)
+             'pair-data)
 
 (define raw-nested-pair-list
   (vector 'con
@@ -126,25 +126,26 @@
 (check-equal 'flat-nested-pair-constructor
              (exact-const-tag
               (car (vector-ref flat-nested-pair-list 1)))
-             'pair)
+             'pair-data)
 
-;;; The checked boundary accepts raw constants only where both Moist input
-;;; paths choose identical recursive constructors.
+;;; Every valid raw constant has one BuiltinType-directed interpretation at
+;;; the checked boundary, regardless of its source encoding.
 (check-true 'integer-origin-unambiguous
             (uplc-constant-origin-unambiguous? (cons 'integer 1)))
 (check-true 'integer-list-origin-unambiguous
             (uplc-constant-origin-unambiguous?
              (cons '(list integer) '(1 2))))
-(check-false 'data-list-origin-ambiguous
-             (uplc-constant-origin-unambiguous? raw-list-data))
-(check-false 'data-pair-origin-ambiguous
-             (uplc-constant-origin-unambiguous?
-              (vector-ref raw-pair-data 1)))
-(check-false 'nested-data-pair-origin-ambiguous
-             (uplc-constant-origin-unambiguous?
-              (vector-ref raw-nested-pair-list 1)))
-(check-false 'checked-rejects-ambiguous-raw-constant
-             (compile-succeeds 80 '() decoded-list-data))
+(check-true 'data-list-origin-unambiguous
+            (uplc-constant-origin-unambiguous? raw-list-data))
+(check-true 'data-pair-origin-unambiguous
+            (uplc-constant-origin-unambiguous?
+             (vector-ref raw-pair-data 1)))
+(check-true 'nested-data-pair-origin-unambiguous
+            (uplc-constant-origin-unambiguous?
+             (vector-ref raw-nested-pair-list 1)))
+(check-true 'checked-accepts-typed-raw-constant
+            (compiled-smt-query?
+             (compile-succeeds 80 '() decoded-list-data)))
 (check-true 'checked-accepts-exact-flat-constant
             (compiled-smt-query?
              (compile-succeeds 80 '() flat-list-data)))
@@ -153,9 +154,8 @@
              (compile-succeeds
               80 '() (vector 'con (cons '(list integer) '(1 2))))))
 
-;;; ListData observes the difference.  Text/DSL parsing makes ConstDataList and
-;;; succeeds; Flat decoding makes ConstList[Data] and the actual CEK builtin
-;;; fails.  Both positive and negative solver polarities are checked.
+;;; ListData must behave identically after text and Flat normalization.  This
+;;; guards the concrete bug where Flat decoding made valid programs fail.
 (define list-data-program decoded-list-data)
 (check-equal 'text-list-data-succeeds
              (compiled-status
@@ -165,25 +165,25 @@
              (compiled-status
               (smt-compile-error 120 '() list-data-program))
              'unsat)
-(check-equal 'flat-list-data-errors
+(check-equal 'flat-list-data-not-error
              (compiled-status
               (smt-compile-flat-error 120 '() list-data-program))
-             'sat)
-(check-equal 'flat-list-data-does-not-succeed
+             'unsat)
+(check-equal 'flat-list-data-succeeds
              (compiled-status
               (smt-compile-flat-succeeds 120 '() list-data-program))
-             'unsat)
+             'sat)
 
 ;;; The explicit provenance boundary also covers assertion terms and every
 ;;; term position in a source-rooted query plan.
 (define raw-flat-assertion
   (assertion-errors 120 list-data-program))
-(check-equal 'flat-assertion-satisfiable
+(check-equal 'flat-error-assertion-not-satisfiable
              (compiled-status
               (compile-assertions-satisfiable-checked
                '() (list (smt-normalize-flat-assertion
                           raw-flat-assertion))))
-             'sat)
+             'unsat)
 (check-equal 'text-assertion-not-satisfiable
              (compiled-status
               (compile-assertions-satisfiable-checked
@@ -192,17 +192,17 @@
 
 (define raw-flat-query
   (uplc-query-of-term list-data-program expectation-error))
-(check-equal 'flat-query-errors
+(check-equal 'flat-query-does-not-error
              (compiled-status
               (smt-compile-flat-query 120 '() raw-flat-query))
-             'sat)
+             'unsat)
 (check-equal 'text-query-does-not-error
              (compiled-status
               (smt-compile-query 120 '() raw-flat-query))
              'unsat)
 (let ((result (solve-flat-uplc-query 120 '() raw-flat-query)))
   (check-equal 'flat-query-solver-wrapper
-               (and result (z3-result-status result)) 'sat))
+               (and result (z3-result-status result)) 'unsat))
 
 (define identity-term (vector 'lam "x" (vector 'var "x")))
 (define flat-argument-query
@@ -212,8 +212,8 @@
 (check-equal 'flat-query-normalizes-target-argument
              (compiled-status
               (smt-compile-flat-query 160 '() flat-argument-query))
-             'sat)
-(check-equal 'text-query-target-argument-differs
+             'unsat)
+(check-equal 'text-query-target-argument-agrees
              (compiled-status
               (smt-compile-query 160 '() flat-argument-query))
              'unsat)
@@ -228,8 +228,8 @@
 (check-equal 'flat-query-normalizes-result-consumer
              (compiled-status
               (smt-compile-flat-query 160 '() flat-consumer-query))
-             'sat)
-(check-equal 'text-query-result-consumer-differs
+             'unsat)
+(check-equal 'text-query-result-consumer-agrees
              (compiled-status
               (smt-compile-query 160 '() flat-consumer-query))
              'unsat)
@@ -243,8 +243,8 @@
              (compiled-status
               (smt-compile-flat-query
                160 '() flat-attached-assertion-query))
-             'sat)
-(check-equal 'text-query-attached-assertion-differs
+             'unsat)
+(check-equal 'text-query-attached-assertion-agrees
              (compiled-status
               (smt-compile-query 160 '() flat-attached-assertion-query))
              'unsat)
