@@ -5,10 +5,7 @@
 ;;; Malformed data is rejected before the production validator and property
 ;;; predicate are evaluated.
 (library (cip143 uplc-script-context)
-  (export ledger-v3-transfer-script-context-valid?
-          reachable-wsc-pre-state?
-          wsc-transfer-script-context-valid?
-          wsc-transfer-script-context-valid?/bounded)
+  (export wsc-transfer-script-context-valid?/bounded)
   (import (chezscheme)
           (plutuss builtins))
 

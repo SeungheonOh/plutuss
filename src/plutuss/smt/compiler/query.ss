@@ -562,53 +562,33 @@
   (define-record-type
     (compiled-assertion-set make-compiled-assertion-set
                             compiled-assertion-set?)
-    (fields
-     (immutable conditions compiled-assertion-set-conditions)
-     (immutable definitions compiled-assertion-set-definitions)
-     (immutable next-prefix compiled-assertion-set-next-prefix)))
+    (fields (immutable conditions compiled-assertion-set-conditions)))
 
   ;; Recursion is deliberately reduced by the ordinary fueled symbolic
   ;; evaluator.  The resulting query contains the fully unrolled UPLC outcome
   ;; expression and no generated recursive function definitions.
-  (define (evaluate/automatic prefix fuel environment term)
-    (make-automatic-evaluation
-     (call-with-smt-expression-sharing
-      (lambda () (symbolic-evaluate fuel environment term)))
-     '() #f))
+  (define (evaluate/automatic fuel environment term)
+    (call-with-smt-expression-sharing
+     (lambda () (symbolic-evaluate fuel environment term))))
 
-  (define (compile-assertions/automatic declarations assertions start-prefix)
+  (define (compile-assertions/automatic declarations assertions)
     (let ((environment (declarations->environment declarations)))
-      (let loop ((remaining assertions) (prefix start-prefix)
-                 (conditions '()) (definitions '()))
+      (let loop ((remaining assertions) (conditions '()))
         (if (null? remaining)
-            (make-compiled-assertion-set
-             (reverse conditions) definitions prefix)
+            (make-compiled-assertion-set (reverse conditions))
             (let* ((assertion (car remaining))
                    (evaluation
                     (evaluate/automatic
-                     prefix
                      (uplc-assertion-fuel assertion)
                      environment
                      (uplc-assertion-term assertion))))
               (loop
-               (cdr remaining) (+ prefix 1)
+               (cdr remaining)
                (cons
                 (expectation-condition
                  (uplc-assertion-expectation assertion)
-                 (automatic-evaluation-outcomes evaluation))
-                conditions)
-               (append definitions
-                       (automatic-evaluation-definitions evaluation))))))))
-
-  (define (generated-definition-bodies definitions)
-    (apply append
-           (map (lambda (definition)
-                  (case (smt-command-tag definition)
-                    ((define-fun) (list (vector-ref definition 4)))
-                    ((define-funs-rec)
-                     (smt-command-recursive-bodies definition))
-                    (else '())))
-                definitions)))
+                 evaluation)
+                conditions)))))))
 
   (define (declaration-prelude-expressions declarations)
     ;; Declarations with no domain assumptions still require their SMT sort
@@ -643,34 +623,20 @@
   (define-syntax z3-query-tactic-form
     (identifier-syntax (fresh-z3-query-tactic-form)))
 
-  (define (script-with-tactic-and-definitions
-           tactic-form declarations definitions assertions)
-    (let (;; Generated bodies are definitions, not assertions, but their
-          ;; builtin/projection vocabulary must participate in structural
-          ;; prelude slicing.
-          (prelude-expressions
+  (define (script-with-tactic tactic-form declarations assertions)
+    (let ((prelude-expressions
            (append
             (declaration-prelude-expressions declarations)
             (apply append
                    (map symbolic-declaration-assumptions declarations))
-            (grouped-assertions assertions)
-            (generated-definition-bodies definitions))))
+            (grouped-assertions assertions))))
       (make-smt-command-script
        (append
         (compiler-prelude-commands-for-assertions prelude-expressions)
         (declaration-commands declarations)
-        definitions
         (declaration-assumption-commands declarations)
         (grouped-assertion-commands assertions)
         (list (smt-check-sat-using tactic-form) smt-get-model)))))
-
-  (define (script-with-tactic tactic-form declarations assertions)
-    (script-with-tactic-and-definitions
-     tactic-form declarations '() assertions))
-
-  (define (script-with-definitions declarations definitions assertions)
-    (script-with-tactic-and-definitions
-     z3-query-tactic-form declarations definitions assertions))
 
   (define (script-with declarations assertions)
     (script-with-tactic z3-query-tactic-form declarations assertions))
@@ -689,40 +655,35 @@
 
   (define (script-for-assertions-satisfiable declarations assertions)
     (let ((compiled
-           (compile-assertions/automatic declarations assertions 0)))
-      (script-with-definitions
+           (compile-assertions/automatic declarations assertions)))
+      (script-with
        declarations
-       (compiled-assertion-set-definitions compiled)
        (compiled-assertion-set-conditions compiled))))
 
   (define (script-for expectation fuel declarations term)
     (let ((evaluation
            (evaluate/automatic
-            0 fuel (declarations->environment declarations) term)))
-      (script-with-definitions
+            fuel (declarations->environment declarations) term)))
+      (script-with
        declarations
-       (automatic-evaluation-definitions evaluation)
        (list
         (expectation-condition
-         expectation (automatic-evaluation-outcomes evaluation))))))
+         expectation evaluation)))))
 
   (define (script-for-with-assertions expectation fuel declarations
                                       assertions term)
     (let* ((compiled
-            (compile-assertions/automatic declarations assertions 0))
+            (compile-assertions/automatic declarations assertions))
            (target
             (evaluate/automatic
-             (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term)))
-      (script-with-definitions
+      (script-with
        declarations
-       (append (compiled-assertion-set-definitions compiled)
-               (automatic-evaluation-definitions target))
        (append
         (compiled-assertion-set-conditions compiled)
         (list
          (expectation-condition
-          expectation (automatic-evaluation-outcomes target)))))))
+          expectation target))))))
 
   ;; Internal fail-closed diagnostic, deliberately outside
   ;; `uplc-expectation?`.  A satisfying condition means only that symbolic
@@ -731,20 +692,16 @@
   (define (script-for-unresolved-with-assertions fuel declarations assertions
                                                  term)
     (let* ((compiled
-            (compile-assertions/automatic declarations assertions 0))
+            (compile-assertions/automatic declarations assertions))
            (target
             (evaluate/automatic
-             (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term)))
-      (script-with-definitions
+      (script-with
        declarations
-       (append (compiled-assertion-set-definitions compiled)
-               (automatic-evaluation-definitions target))
        (append
         (compiled-assertion-set-conditions compiled)
         (list
-         (unresolved-condition
-          (automatic-evaluation-outcomes target)))))))
+         (unresolved-condition target))))))
 
   (define-record-type
     (assertion-query-scripts make-assertion-query-scripts
@@ -756,52 +713,35 @@
   (define (scripts-for-with-assertions expectation fuel declarations
                                        assertions term)
     (let* ((compiled
-            (compile-assertions/automatic declarations assertions 0))
+            (compile-assertions/automatic declarations assertions))
            (target
             (evaluate/automatic
-             (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term))
            (assertion-conditions
-            (compiled-assertion-set-conditions compiled))
-           (assertion-definitions
-            (compiled-assertion-set-definitions compiled))
-           (all-definitions
-            (append assertion-definitions
-                    (automatic-evaluation-definitions target))))
+            (compiled-assertion-set-conditions compiled)))
       (make-assertion-query-scripts
-       (script-with-definitions
-        declarations assertion-definitions assertion-conditions)
-       (script-with-definitions
+       (script-with declarations assertion-conditions)
+       (script-with
         declarations
-        all-definitions
         (append assertion-conditions
                 (list (expectation-condition
                        expectation
-                       (automatic-evaluation-outcomes target))))))))
+                       target)))))))
 
   (define (scripts-for-unresolved-with-assertions fuel declarations assertions
                                                   term)
     (let* ((compiled
-            (compile-assertions/automatic declarations assertions 0))
+            (compile-assertions/automatic declarations assertions))
            (target
             (evaluate/automatic
-             (compiled-assertion-set-next-prefix compiled)
              fuel (declarations->environment declarations) term))
            (assertion-conditions
-            (compiled-assertion-set-conditions compiled))
-           (assertion-definitions
-            (compiled-assertion-set-definitions compiled))
-           (all-definitions
-            (append assertion-definitions
-                    (automatic-evaluation-definitions target))))
+            (compiled-assertion-set-conditions compiled)))
       (make-assertion-query-scripts
-       (script-with-definitions
-        declarations assertion-definitions assertion-conditions)
-       (script-with-definitions
+       (script-with declarations assertion-conditions)
+       (script-with
         declarations
-        all-definitions
         (append assertion-conditions
                 (list
-                 (unresolved-condition
-                  (automatic-evaluation-outcomes target))))))))
+                 (unresolved-condition target)))))))
 )

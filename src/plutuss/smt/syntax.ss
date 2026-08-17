@@ -321,9 +321,7 @@
                              ("unVArray" "VArray")
                              ("unVG1" "VG1")
                              ("unVG2" "VG2")
-                             ("unVMlResult" "VMlResult")
-                             ("nativeValue" "NativeOk")
-                             ("nativeFuelPred" "NativeFuelS")))))
+                             ("unVMlResult" "VMlResult")))))
                (and entry
                     (constructor-application? first (cadr entry) 1))))
         (car (vector-ref first 2)))
@@ -592,8 +590,7 @@
              "DPNil" "DPCons" "VInt" "VBytes" "VString" "VBool"
              "VUnit" "VList" "VDataList" "VPairDataList" "VPair"
              "VPairData" "VData" "VArray" "VG1" "VG2" "VMlResult"
-             "VConstr" "VNil" "VCons" "NativeOk" "NativeError"
-             "NativeTimeout" "NativeFuelZ" "NativeFuelS"))
+             "VConstr" "VNil" "VCons"))
           name)))
       (else #f)))
 
@@ -609,9 +606,6 @@
                 "VDataList" "VPairDataList" "VPair" "VPairData"
                 "VData" "VArray" "VG1" "VG2" "VMlResult" "VConstr"))
       'val)
-     ((member constructor '("NativeOk" "NativeError" "NativeTimeout"))
-      'native-result)
-     ((member constructor '("NativeFuelZ" "NativeFuelS")) 'native-fuel)
      (else #f)))
 
   (define (constructor-family-members family)
@@ -624,8 +618,6 @@
        '("VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
          "VDataList" "VPairDataList" "VPair" "VPairData" "VData"
          "VArray" "VG1" "VG2" "VMlResult" "VConstr"))
-      ((native-result) '("NativeOk" "NativeError" "NativeTimeout"))
-      ((native-fuel) '("NativeFuelZ" "NativeFuelS"))
       (else '())))
 
   (define (smt-is-ctor constructor expression)
@@ -760,7 +752,7 @@
   ;; tester disjunctions (optionally conjoined with one identical guard), so
   ;; this does not perform untyped propositional guessing.
   (define all-constructor-families
-    '(data data-list data-pair-list val-list val native-result native-fuel))
+    '(data data-list data-pair-list val-list val))
 
   (define (constructor-tester-info expression)
     (and (smt-expr? expression)
@@ -1149,8 +1141,6 @@
       ((data-pair-list) "DataPairList")
       ((val) "Val")
       ((val-list) "ValList")
-      ((native-result) "NativeRecResult")
-      ((native-fuel) "NativeFuel")
       ((g1) "G1")
       ((g2) "G2")
       ((ml) "MlResult")

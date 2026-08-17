@@ -18,8 +18,7 @@
 ;;; Usage:
 ;;;   run-explicit-asset-property.ss
 ;;;     [VALIDATOR_FUEL] [SOLVER_SECONDS] [LEDGER_FUEL]
-;;;     [REACHABLE_FUEL] [PROGRAMMABLE_FUEL] [PROPERTY_FUEL]
-;;;     [VALUE_UNROLL_LIMIT] [compile-only]
+;;;     [PROPERTY_FUEL] [VALUE_UNROLL_LIMIT] [compile-only]
 ;;;
 ;;; Set CIP143_VALUE_TOKEN_UNROLL_LIMIT to cap token-name entries separately
 ;;; from outer currency-policy entries.
@@ -69,15 +68,10 @@
   (nonnegative-argument 1 60 'solver-seconds))
 (define ledger-fuel
   (nonnegative-argument 2 240 'ledger-fuel))
-(define reachable-fuel
-  (nonnegative-argument 3 100 'reachable-fuel))
-(define programmable-fuel
-  (nonnegative-argument 4 80 'programmable-fuel))
 (define property-fuel
-  (nonnegative-argument 5 100 'property-fuel))
-(define counterexample-fuel (max programmable-fuel property-fuel))
+  (nonnegative-argument 3 100 'property-fuel))
 (define value-unroll-limit
-  (nonnegative-argument 6 2 'value-unroll-limit))
+  (nonnegative-argument 4 2 'value-unroll-limit))
 (define value-token-unroll-limit
   (let ((raw (getenv "CIP143_VALUE_TOKEN_UNROLL_LIMIT")))
     (if raw
@@ -91,8 +85,8 @@
           parsed)
         value-unroll-limit)))
 (define compile-only?
-  (and (> (length arguments) 7)
-       (string=? (list-ref arguments 7) "compile-only")))
+  (and (> (length arguments) 5)
+       (string=? (list-ref arguments 5) "compile-only")))
 (define fuel-diagnostic?
   (let ((value (getenv "CIP143_FUEL_DIAGNOSTIC")))
     (and value
@@ -532,7 +526,7 @@
            (vector "production-validator" validator-fuel
                    validator-assertions normalized-validator
                    "production validator")
-           (vector "counterexample-predicate" counterexample-fuel
+           (vector "counterexample-predicate" property-fuel
                    counterexample-assertions normalized-property
                    "production-aligned membership and quantity predicate"))))
     (let loop ((remaining phases))
@@ -611,8 +605,8 @@
         (if exact-bytes-diagnostic?
             "exact sequences (diagnostic)"
             "sound finite-observation atom/rank over-approximation"))
-(printf "fuels validator/ledger/combined-counterexample: ~a/~a/~a\n"
-        validator-fuel ledger-fuel counterexample-fuel)
+(printf "fuels validator/ledger/counterexample: ~a/~a/~a\n"
+        validator-fuel ledger-fuel property-fuel)
 (printf "Value builtin unroll limit: ~a\n" value-unroll-limit)
 (printf "Value token-map unroll limit: ~a\n" value-token-unroll-limit)
 (printf "solver timeout seconds: ~a\n" solver-seconds)

@@ -147,7 +147,7 @@ CIP143_VALUE_TOKEN_UNROLL_LIMIT=1 \
 CIP143_EXPLICIT_SMT_OUT=/tmp/cip143-bounded-proof.smt2 \
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 chez --script cip-143-prop/run-explicit-asset-property.ss \
-  100 60 240 100 80 100 2
+  100 60 240 100 2
 ```
 
 On Z3 4.13.3, the bounded query compiled in about 3.8 seconds and solved in
@@ -177,7 +177,7 @@ CIP143_FUEL_DIAGNOSTIC=1 \
 CIP143_VALUE_TOKEN_UNROLL_LIMIT=1 \
 CHEZSCHEMELIBDIRS=src:cip-143-prop/lib \
 chez --script cip-143-prop/run-explicit-asset-property.ss \
-  100 60 240 100 80 100 2
+  100 60 240 100 2
 ```
 
 now returns `unsat` for the Ledger/WSC context-check timeout frontier: the

@@ -3,7 +3,7 @@
 ;;; Prelude commands are Scheme S-expressions from
 ;;; (plutuss smt compiler prelude-forms).  This module never parses or stores
 ;;; SMT-LIB source text.  It ports Moist.SMT.UPLC.Prelude's named section
-;;; order and conservative 100000-node dependency scan.
+;;; order and sharing-aware dependency scan.
 (library (plutuss smt compiler prelude)
   (export
    compiler-prelude-section-order
@@ -34,9 +34,7 @@
       list
       utf8
       advanced-bytes
-      exp-mod
-      value
-      native-recursion))
+      exp-mod))
 
   (define private-compiler-prelude-forms
     (fresh-compiler-prelude-forms))
@@ -78,13 +76,6 @@
       (data-bounds data-bounds-group)
       (integer-division-body uplc_tdiv uplc_tmod uplc_div uplc_mod)
       (bytes-ordering bytes_lt_at bytes_lt bytes_le)
-      (value
-       value_qty_valid value_token_map_valid value_outer_map_valid
-       value_data_valid value_token_union_defined value_outer_union_defined
-       value_token_union value_outer_union value_union_data
-       value_token_nonnegative value_outer_nonnegative value_token_lookup
-       value_outer_lookup value_token_contains value_outer_contains
-       value_contains_data value_token_put value_outer_put value_insert_data)
       (list vlist_length dlist_length vlist_drop dlist_drop vlist_index
        dplist_length dplist_drop vlist_pair_data vlist_to_dplist)
       (utf8
@@ -108,22 +99,14 @@
       (exp-mod
        uplc_gcd uplc_inverse_coeff_go uplc_normalize_mod uplc_mod_inverse
        uplc_mod_pow_go uplc_mod_pow uplc_expModInteger_defined
-       uplc_expModInteger)
-      (native-recursion
-       native-recursion-datatype native_fuel_vlist native_fuel_dlist
-       native_fuel_dplist)))
+       uplc_expModInteger)))
 
   (define (prelude-form-key form)
     (unless (and (list? form) (pair? form) (symbol? (car form)))
       (assertion-violation 'prelude-form-key
                            "malformed structural prelude command" form))
     (case (car form)
-      ((declare-datatypes)
-       (if (and (pair? (cdr form))
-                (equal? (cadr form)
-                        '((NativeRecResult 0) (NativeFuel 0))))
-           'native-recursion-datatype
-           'datatype-declaration))
+      ((declare-datatypes) 'datatype-declaration)
       ((define-funs-rec)
        (let ((first-name
               (and (pair? (cdr form))
@@ -265,15 +248,6 @@
   (define (list-need name)
     (and (string-member? name list-names) (string->symbol name)))
 
-  (define value-names
-    '("value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
-      "value_data_valid" "value_token_union_defined"
-      "value_outer_union_defined" "value_token_union" "value_outer_union"
-      "value_union_data" "value_token_nonnegative"
-      "value_outer_nonnegative" "value_token_lookup" "value_outer_lookup"
-      "value_token_contains" "value_outer_contains" "value_contains_data"
-      "value_token_put" "value_outer_put" "value_insert_data"))
-
   (define utf8-names
     '("utf8_cont" "valid_utf8_at" "valid_utf8" "utf8_encode_scalar"
       "uplc_encodeUtf8_at" "uplc_encodeUtf8" "utf8_decode_scalar"
@@ -306,10 +280,6 @@
       "VDataList" "VPairDataList" "VPair" "VPairData" "VData" "VArray"
       "VG1" "VG2" "VMlResult" "VConstr" "VNil" "VCons"))
 
-  (define native-recursion-constructors
-    '("NativeOk" "NativeError" "NativeTimeout"
-      "NativeFuelZ" "NativeFuelS"))
-
   (define datatype-core-names
     (append
      datatype-constructors
@@ -323,12 +293,6 @@
   (define crypto-default-names
     '("g1_default" "g2_default" "ml_default"))
 
-  (define native-recursion-names
-    (append
-     native-recursion-constructors
-     '("nativeValue" "nativeFuelPred" "native_fuel_vlist"
-       "native_fuel_dlist" "native_fuel_dplist")))
-
   (define coreless-names
     '("not" "and" "or" "=>" "=" "+" "-" "*" "div" "mod"
       "<" "<=" ">" ">=" "seq.++" "seq.unit" "seq.len" "seq.nth"
@@ -339,7 +303,7 @@
       bytes-validation string-validation
       data-validation data-bounds
       integer-division bytes-ordering list utf8
-      value advanced-bytes exp-mod native-recursion))
+      advanced-bytes exp-mod))
 
   (define (string-member? value values)
     (exists (lambda (candidate) (string=? value candidate)) values))
@@ -360,12 +324,6 @@
                         (string-append "(_ is " constructor ")")))
             datatype-constructors))
 
-  (define (native-recursion-tester-name? name)
-    (exists (lambda (constructor)
-              (string=? name
-                        (string-append "(_ is " constructor ")")))
-            native-recursion-constructors))
-
   (define (needs-of-name name)
     (cond
      ((string-member? name bytes-validation-names)
@@ -383,20 +341,14 @@
       '(bytes-core bytes-ordering))
      ((list-need name)
       => (lambda (need) (list 'full-core need)))
-     ((string-member? name value-names)
-      '(bytes-core full-core bytes-ordering value))
      ((string-member? name utf8-names)
       '(bytes-core string-core utf8))
      ((string-member? name advanced-bytes-names)
       '(full-core advanced-bytes))
      ((string-member? name exp-mod-names)
       '(exp-mod))
-     ((or (string-member? name native-recursion-names)
-          (native-recursion-tester-name? name))
-      '(full-core native-recursion))
      ((or (string-member? name coreless-names)
-          (string-prefix? "$u$" name)
-          (string-prefix? "$rec$" name))
+          (string-prefix? "$u$" name))
       '())
      ((string-member? name crypto-default-names)
       '(full-core crypto-defaults))
@@ -414,9 +366,6 @@
     (cond
      ((string-member? name crypto-default-names)
       '(full-core crypto-defaults))
-     ((or (string-member? name native-recursion-constructors)
-          (native-recursion-tester-name? name))
-      '(full-core native-recursion))
      ((or (string-member? name datatype-core-names)
           (string-member? name datatype-constructors)
           (datatype-tester-name? name))
@@ -455,9 +404,8 @@
   (define (compiler-prelude-needs expressions)
     ;; Compiler expressions are DAGs.  Counting every incoming edge as a new
     ;; visit made large, heavily shared queries exhaust the old 100000-step
-    ;; fallback and conservatively select the entire prelude.  Besides being
-    ;; needlessly expensive, that pulled native-recursion and unrelated
-    ;; builtin definitions into otherwise fully unrolled queries.
+    ;; fallback and conservatively select the entire prelude, pulling unrelated
+    ;; builtin definitions into otherwise compact queries.
     ;;
     ;; Visit each expression node once.  The identity table also makes this
     ;; traversal terminate defensively if malformed internal IR contains a
@@ -488,7 +436,6 @@
       ((data-validation) (memq 'data-validation needs))
       ((data-bounds) (memq 'data-bounds needs))
       ((bytes-ordering) (memq 'bytes-ordering needs))
-      ((value) (memq 'value needs))
       ((list)
        (or (memq 'list needs)
            (exists (lambda (name)
@@ -497,7 +444,6 @@
       ((utf8) (memq 'utf8 needs))
       ((advanced-bytes) (memq 'advanced-bytes needs))
       ((exp-mod) (memq 'exp-mod needs))
-      ((native-recursion) (memq 'native-recursion needs))
       (else
        (assertion-violation 'section-needed?
                             "unknown prelude section" section))))

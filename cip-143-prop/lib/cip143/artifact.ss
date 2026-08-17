@@ -1,6 +1,6 @@
 ;;; Cardano text-envelope -> decoded Flat UPLC helpers for the experiment.
 (library (cip143 artifact)
-  (export text-envelope-flat text-envelope-program)
+  (export text-envelope-program)
   (import (chezscheme) (plutuss))
 
   (define (read-text path)

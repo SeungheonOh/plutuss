@@ -17,8 +17,7 @@
    sym-constant-tag
    sym-value-constant sym-value-dynamic sym-value-runtime
    sym-value-pair sym-value-constructor
-   sym-value-lambda sym-value-delay sym-value-builtin
-   sym-value-recursive sym-value-fix-seed sym-value-tag
+   sym-value-lambda sym-value-delay sym-value-builtin sym-value-tag
    symbolic-value-builtin-type
    ;; outcomes
    outcome-ok outcome-error outcome-timeout outcome-tag outcome-path
@@ -151,10 +150,6 @@
   (define (sym-value-delay body environment) (immutable-vector 'delay body environment))
   (define (sym-value-builtin builtin arguments expected)
     (immutable-vector 'builtin builtin arguments expected))
-  (define (sym-value-recursive id arguments arity depth-cost)
-    (immutable-vector 'recursive id arguments arity depth-cost))
-  (define (sym-value-fix-seed id arguments arity depth-cost)
-    (immutable-vector 'fix-seed id arguments arity depth-cost))
   (define (sym-value-tag value) (vector-ref value 0))
 
   ;; Return the concrete UPLC BuiltinType when it is preserved by the

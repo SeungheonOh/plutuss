@@ -22,7 +22,6 @@
    assertion-set-input-accepted?
    fixed-prelude-command? generated-command-safe?
    generated-commands-safe? generated-solver-control-safe?
-   generated-recursive-definitions-safe?
    generated-assertions-renderer-safe? generated-assertions-sort-safe?
    output-accepted?)
   (import (chezscheme)
@@ -369,12 +368,9 @@
       "(_ is VPair)" "(_ is VPairData)" "(_ is VData)"
       "(_ is VArray)" "(_ is VG1)" "(_ is VG2)"
       "(_ is VMlResult)" "(_ is VConstr)" "(_ is VNil)"
-      "(_ is VCons)" "(_ is NativeOk)" "(_ is NativeError)"
-      "(_ is NativeTimeout)" "(_ is NativeFuelZ)"
-      "(_ is NativeFuelS)"))
+      "(_ is VCons)"))
   (define nullary-application-heads
-    '("VUnit" "VNil" "DNil" "DPNil" "NativeError" "NativeTimeout"
-      "NativeFuelZ"))
+    '("VUnit" "VNil" "DNil" "DPNil"))
   (define (application-head-renderer-safe? name)
     (or (simple-symbol-renderer-safe? name)
         (and (member name indexed-tester-heads) #t)))
@@ -567,33 +563,6 @@
       ("bytes_valid" (bytes) bool)
       ("bytes_valid_bounded" (bytes int) bool)
       ("ustring_valid" (string) bool)
-      ("value_qty_valid" (int) bool)
-      ("value_token_map_valid" (data-pair-list bytes bool) bool)
-      ("value_outer_map_valid" (data-pair-list bytes bool) bool)
-      ("value_data_valid" (data) bool)
-      ("value_token_union_defined"
-       (data-pair-list data-pair-list) bool)
-      ("value_outer_union_defined"
-       (data-pair-list data-pair-list) bool)
-      ("value_token_union"
-       (data-pair-list data-pair-list) data-pair-list)
-      ("value_outer_union"
-       (data-pair-list data-pair-list) data-pair-list)
-      ("value_union_data" (data data) data)
-      ("value_token_nonnegative" (data-pair-list) bool)
-      ("value_outer_nonnegative" (data-pair-list) bool)
-      ("value_token_lookup" (data-pair-list bytes) int)
-      ("value_outer_lookup" (data-pair-list bytes bytes) int)
-      ("value_token_contains"
-       (data-pair-list data-pair-list bytes) bool)
-      ("value_outer_contains"
-       (data-pair-list data-pair-list) bool)
-      ("value_contains_data" (data data) bool)
-      ("value_token_put"
-       (bytes int data-pair-list) data-pair-list)
-      ("value_outer_put"
-       (bytes bytes int data-pair-list) data-pair-list)
-      ("value_insert_data" (bytes bytes int data) data)
       ("data_valid" (data) bool) ("dlist_valid" (data-list) bool)
       ("dplist_valid" (data-pair-list) bool) ("val_valid" (val) bool)
       ("vlist_valid" (val-list) bool) ("const_val_valid" (val) bool)
@@ -610,16 +579,6 @@
       ("VData" (data) val) ("VArray" (val-list) val)
       ("VG1" (g1) val) ("VG2" (g2) val) ("VMlResult" (ml) val)
       ("VConstr" (int val-list) val)
-      ("NativeOk" (val) native-result)
-      ("NativeError" () native-result)
-      ("NativeTimeout" () native-result)
-      ("nativeValue" (native-result) val)
-      ("NativeFuelZ" () native-fuel)
-      ("NativeFuelS" (native-fuel) native-fuel)
-      ("nativeFuelPred" (native-fuel) native-fuel)
-      ("native_fuel_vlist" (val-list) native-fuel)
-      ("native_fuel_dlist" (data-list) native-fuel)
-      ("native_fuel_dplist" (data-pair-list) native-fuel)
       ("dplist_length" (data-pair-list) int)
       ("dplist_drop" (int data-pair-list) data-pair-list)
       ("vlist_pair_data" (val-list) bool)
@@ -671,11 +630,6 @@
                      "(_ is VArray)" "(_ is VG1)" "(_ is VG2)"
                      "(_ is VMlResult)" "(_ is VConstr)"))
       (list name '(val) 'bool))
-     ((member name '("(_ is NativeOk)" "(_ is NativeError)"
-                     "(_ is NativeTimeout)"))
-      (list name '(native-result) 'bool))
-     ((member name '("(_ is NativeFuelZ)" "(_ is NativeFuelS)"))
-      (list name '(native-fuel) 'bool))
      (else #f)))
 
   (define (application-result-sort name argument-sorts)
@@ -899,14 +853,6 @@
       "dplist_valid" "val_valid" "vlist_valid" "const_val_valid"
       "const_vlist_valid" "data_bounded" "dlist_bounded"
       "dplist_bounded"
-      "value_qty_valid" "value_token_map_valid" "value_outer_map_valid"
-      "value_data_valid" "value_token_union_defined"
-      "value_outer_union_defined" "value_token_union"
-      "value_outer_union" "value_union_data" "value_token_nonnegative"
-      "value_outer_nonnegative" "value_token_lookup"
-      "value_outer_lookup" "value_token_contains"
-      "value_outer_contains" "value_contains_data" "value_token_put"
-      "value_outer_put" "value_insert_data"
       "VInt" "VBytes" "VString" "VBool" "VUnit" "VList"
       "VDataList" "VPairDataList" "VPair" "VPairData" "VData"
       "VArray" "VG1" "VG2" "VMlResult" "VConstr" "VNil" "VCons"
@@ -1378,167 +1324,6 @@
                  sort)))
      declarations))
 
-  (define (ascii-digit? character)
-    (and (char>=? character #\0) (char<=? character #\9)))
-
-  (define (digit-run-end name start)
-    (let loop ((index start))
-      (if (and (< index (string-length name))
-               (ascii-digit? (string-ref name index)))
-          (loop (+ index 1))
-          (and (> index start) index))))
-
-  ;; Return (query-namespace binding-id projection), or #f.  Native function
-  ;; names are deliberately outside the caller-controlled `$u$` namespace.
-  (define (native-recursive-name-parts name)
-    (and
-     (string-prefix? "$rec$" name)
-     (let* ((first-start 5)
-            (first-end (digit-run-end name first-start)))
-       (and first-end (< first-end (string-length name))
-            (char=? (string-ref name first-end) #\$)
-            (let* ((second-start (+ first-end 1))
-                   (second-end (digit-run-end name second-start)))
-              (and second-end (< second-end (string-length name))
-                   (char=? (string-ref name second-end) #\$)
-                   (let ((projection
-                          (substring name (+ second-end 1)
-                                     (string-length name))))
-                     (and (member projection
-                                  '("run" "vlist" "dlist" "dplist"
-                                    "dispatch" "scc"))
-                          (list (substring name first-start first-end)
-                                (substring name second-start second-end)
-                                projection)))))))))
-
-  (define (native-binder-name? name)
-    (and (string-prefix? "$u$9_" name)
-         (> (string-length name) 5)
-         (declaration-name-renderer-safe? name)))
-
-  (define (distinct-strings? names)
-    (let loop ((remaining names) (seen '()))
-      (if (null? remaining) #t
-          (and (not (member (car remaining) seen))
-               (loop (cdr remaining) (cons (car remaining) seen))))))
-
-  (define (all-but-last values)
-    (if (or (null? values) (null? (cdr values)))
-        '()
-        (cons (car values) (all-but-last (cdr values)))))
-
-  (define (native-recursive-arguments-safe?
-           arguments fuel-sort variant)
-    (and
-     (list? arguments) (>= (length arguments) 2)
-     (for-all
-      (lambda (argument)
-        (and (pair? argument)
-             (string? (car argument))
-             (native-binder-name? (car argument))
-             (memq (cdr argument)
-                   '(int native-fuel val val-list data-list
-                     data-pair-list))))
-     arguments)
-     (eq? (cdar arguments) fuel-sort)
-     (let ((value-arguments (cdr arguments)))
-       (cond
-        ((string=? variant "vlist")
-         (and
-          (for-all (lambda (argument) (eq? (cdr argument) 'val))
-                   (all-but-last value-arguments))
-          (eq? (cdr (car (reverse value-arguments))) 'val-list)))
-        ((string=? variant "dlist")
-         (and
-          (for-all (lambda (argument) (eq? (cdr argument) 'val))
-                   (all-but-last value-arguments))
-          (eq? (cdr (car (reverse value-arguments))) 'data-list)))
-        ((string=? variant "dplist")
-         (and
-          (for-all (lambda (argument) (eq? (cdr argument) 'val))
-                   (all-but-last value-arguments))
-          (eq? (cdr (car (reverse value-arguments))) 'data-pair-list)))
-        ((string=? variant "scc")
-         (and
-          (pair? value-arguments)
-          (eq? (cdar value-arguments) 'int)
-          (let ((payload (cdr value-arguments)))
-            (or
-             (for-all
-              (lambda (argument) (eq? (cdr argument) 'val)) payload)
-             (and
-              (pair? payload)
-              (for-all
-               (lambda (argument) (eq? (cdr argument) 'val))
-               (all-but-last payload))
-              (eq? (cdr (car (reverse payload))) 'val-list))))))
-        ;; Generic run functions and list dispatchers encode captures and
-        ;; ordinary arguments as Val.
-        (else
-         (for-all (lambda (argument) (eq? (cdr argument) 'val))
-                  value-arguments))))
-     (distinct-strings? (map car arguments))))
-
-  (define (native-recursive-declaration-safe? declaration)
-    (and
-     (smt-recursive-declaration? declaration)
-     (let ((parts
-            (native-recursive-name-parts
-             (smt-recursive-declaration-name declaration))))
-       (and
-        parts
-        (let* ((variant (caddr parts))
-               (arguments
-                (smt-recursive-declaration-arguments declaration))
-               ;; Syntactic-recursion list dispatchers use NativeFuel.  The
-               ;; whole-program closure backend's finite call-target
-               ;; dispatchers use the same integer CEK fuel as their lambda
-               ;; bodies.  Both remain structurally checked below.
-               (fuel-sort
-                (cond
-                 ((member variant '("run" "scc")) 'int)
-                 ((member variant '("dispatch" "vlist"))
-                  (and (pair? arguments) (cdar arguments)))
-                 (else 'native-fuel))))
-          (and
-           (or (not (member variant '("dispatch" "vlist")))
-               (memq fuel-sort '(int native-fuel)))
-           (native-recursive-arguments-safe?
-            arguments fuel-sort variant)))))
-     (eq? (smt-recursive-declaration-sort declaration) 'native-result)))
-
-  (define (native-recursive-declarations-safe? declarations)
-    (and
-     (list? declarations) (pair? declarations)
-     (for-all native-recursive-declaration-safe? declarations)
-     (distinct-strings?
-      (map smt-recursive-declaration-name declarations))))
-
-  (define (recursive-command-shape-safe? command)
-    (and
-     (= (vector-length command) 3)
-     (let ((declarations (smt-command-recursive-declarations command))
-           (bodies (smt-command-recursive-bodies command)))
-       (and (native-recursive-declarations-safe? declarations)
-            (list? bodies)
-            (= (length declarations) (length bodies))
-            (expressions-renderer-safe? bodies)))))
-
-  (define (define-function-declaration command)
-    (and
-     (vector? command) (= (vector-length command) 5)
-     (eq? (smt-command-tag command) 'define-fun)
-     (smt-recursive-declaration
-      (vector-ref command 1)
-      (vector-ref command 2)
-      (vector-ref command 3))))
-
-  (define (generated-define-function-shape-safe? command)
-    (let ((declaration (define-function-declaration command)))
-      (and declaration
-           (native-recursive-declaration-safe? declaration)
-           (expression-renderer-safe? (vector-ref command 4)))))
-
   (define (generated-command-safe? declarations command)
     (and (vector? command) (> (vector-length command) 0)
          (case (smt-command-tag command)
@@ -1546,8 +1331,8 @@
            ;; Raw text is never admitted at the production boundary.
            ((raw comment set-logic declare-fun check-sat get-value)
             #f)
-           ((define-fun) (generated-define-function-shape-safe? command))
-           ((define-funs-rec) (recursive-command-shape-safe? command))
+           ;; The unrolled compiler never emits query-local functions.
+           ((define-fun define-funs-rec) #f)
            ((declare-const)
             (and (= (vector-length command) 3)
                  (checked-declaration-command?
@@ -1566,82 +1351,6 @@
                     (generated-command-safe? declarations command))
                   (smt-script-commands script))))
 
-  (define (script-generated-function-commands script)
-    (filter
-     (lambda (command)
-       (and (vector? command) (> (vector-length command) 0)
-            (memq (smt-command-tag command)
-                  '(define-fun define-funs-rec))))
-     (smt-script-commands script)))
-
-  (define (generated-function-command-declarations command)
-    (case (smt-command-tag command)
-      ((define-fun) (list (define-function-declaration command)))
-      ((define-funs-rec)
-       (smt-command-recursive-declarations command))
-      (else '())))
-
-  (define (recursive-signature declaration)
-    (list
-     (smt-recursive-declaration-name declaration)
-     (map cdr (smt-recursive-declaration-arguments declaration))
-     (smt-recursive-declaration-sort declaration)))
-
-  (define (parallel-recursive-bodies-safe? declarations signatures
-                                           recursive-declarations bodies)
-    (cond
-     ((null? recursive-declarations) (null? bodies))
-     ((null? bodies) #f)
-     (else
-      (let* ((declaration (car recursive-declarations))
-             (body (car bodies))
-             (local-symbols
-              (smt-recursive-declaration-arguments declaration)))
-        (and
-         (eq? (expression-sort-core
-               declarations local-symbols signatures body)
-              (smt-recursive-declaration-sort declaration))
-         (parallel-recursive-bodies-safe?
-          declarations signatures
-          (cdr recursive-declarations) (cdr bodies)))))))
-
-  (define (generated-recursive-definitions-safe? declarations script)
-    (and
-     (smt-command-script? script)
-     (let* ((commands (script-generated-function-commands script))
-            (recursive-declarations
-             (apply append
-                    (map generated-function-command-declarations commands)))
-            (signatures (map recursive-signature recursive-declarations))
-            (names (map car signatures)))
-       (and
-        (distinct-strings? names)
-        (let loop ((remaining commands) (earlier-signatures '()))
-          (if (null? remaining)
-              #t
-              (let* ((command (car remaining))
-                     (command-declarations
-                      (generated-function-command-declarations command))
-                     (local-signatures
-                      (map recursive-signature command-declarations)))
-                ;; Definitions in this group are mutually visible.  SMT-LIB
-                ;; also permits calls to earlier groups, while later SCCs are
-                ;; deliberately not in scope yet.
-                (and
-                 (parallel-recursive-bodies-safe?
-                  declarations
-                  (append
-                   (if (eq? (smt-command-tag command) 'define-funs-rec)
-                       local-signatures
-                       '())
-                   earlier-signatures)
-                  command-declarations
-                  (if (eq? (smt-command-tag command) 'define-fun)
-                      (list (vector-ref command 4))
-                      (smt-command-recursive-bodies command)))
-                 (loop
-                  (cdr remaining)
-                  (append earlier-signatures local-signatures))))))))))
   (define (solver-control-command? command)
     (and (vector? command) (> (vector-length command) 0)
          (memq (smt-command-tag command)
@@ -1665,16 +1374,10 @@
   (define (generated-assertions-sort-safe? declarations script)
     (and
      (smt-command-script? script)
-     (let* ((recursive-declarations
-             (apply append
-                    (map generated-function-command-declarations
-                         (script-generated-function-commands script))))
-            (signatures (map recursive-signature recursive-declarations)))
-       (for-all
-        (lambda (expression)
-          (eq? (expression-sort-core declarations '() signatures expression)
-               'bool))
-        (smt-script-assertions script)))))
+     (for-all
+      (lambda (expression)
+        (eq? (expression-sort-core declarations '() '() expression) 'bool))
+      (smt-script-assertions script))))
   (define (output-accepted? declarations script)
     ;; Standalone callers do not get to assume the input-stage declaration
     ;; checks.  Re-run every proof-free declaration invariant here so this
@@ -1684,7 +1387,6 @@
          (declarations-input-safe? declarations)
          (declaration-names-distinct? declarations)
          (generated-commands-safe? declarations script)
-         (generated-recursive-definitions-safe? declarations script)
          (generated-solver-control-safe? script)
          (generated-assertions-renderer-safe? script)
          (generated-assertions-sort-safe? declarations script)))

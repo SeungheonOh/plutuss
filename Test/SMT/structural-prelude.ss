@@ -49,11 +49,9 @@
     (list . 9)
     (utf8 . 10)
     (advanced-bytes . 38)
-    (exp-mod . 8)
-    (value . 19)
-    (native-recursion . 4)))
+    (exp-mod . 8)))
 
-(check-equal "full prelude length" 115 (length compiler-full-prelude-forms))
+(check-equal "full prelude length" 92 (length compiler-full-prelude-forms))
 (check-equal "core prelude length" 9 (length compiler-core-prelude-forms))
 (check-equal
  "named section lengths"
@@ -125,12 +123,6 @@
               (list (smt-app "bytes_le"
                              (list (smt-bytes #vu8())
                                    (smt-bytes #vu8()))))))
-(check-equal "Value lookup helper" 28
-             (forms-length
-              (list (smt-app "value_outer_lookup"
-                             (list (smt-sym "$u$120")
-                                   (smt-bytes #vu8())
-                                   (smt-bytes #vu8()))))))
 (check-equal "single list helper" 7
              (forms-length
               (list (smt-app "vlist_length"
@@ -156,7 +148,7 @@
                                  (smt-sym "$u$120")))))
 (check-equal "crypto default selects its declarations" 9
              (forms-length (list (smt-sym "g1_default"))))
-(check-equal "unknown helper fails closed to full prelude" 115
+(check-equal "unknown helper fails closed to full prelude" 92
              (forms-length
               (list (smt-app "future_unregistered_helper" '()))))
 (check-equal "shared nodes do not exhaust dependency analysis" 0
